@@ -1,0 +1,637 @@
+/* =====================================================================
+   Storybook theme & animation layer (loaded after index.css)
+   Everything animated here uses transform / opacity (compositor-only) or
+   tiny stroke-dashoffset loops on isolated layers, so gameplay never stutters.
+   ===================================================================== */
+
+h1, h2, h3, h4, .brand-logo, .turn-title, .menu-card h2 {
+  font-family: var(--font-display);
+}
+
+.btn {
+  background: linear-gradient(180deg, #4a3a29, #392c1f);
+  border-color: #7a6248;
+  box-shadow: 0 1px 0 rgba(255, 230, 180, 0.12) inset, 0 2px 4px rgba(0, 0, 0, 0.3);
+  transition: background 0.15s, transform 0.08s, box-shadow 0.15s, border-color 0.15s;
+}
+.btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #5a4733, #45362a);
+  border-color: #a8865c;
+}
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35) inset;
+}
+.btn:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+}
+.btn-primary {
+  background: linear-gradient(180deg, #e8793a, #c25520);
+  border-color: #f59356;
+}
+.btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #f08a4a, #cf5f28);
+}
+.btn-accent {
+  background: linear-gradient(180deg, #d2a13a, #a87a18);
+  border-color: #f0c954;
+  color: #24180a;
+  text-shadow: 0 1px 0 rgba(255, 240, 200, 0.35);
+}
+.btn-accent:hover:not(:disabled) {
+  background: linear-gradient(180deg, #e2b44c, #b8881f);
+}
+.btn-danger {
+  background: linear-gradient(180deg, #c94a3a, #9a2c20);
+}
+.btn-fx.is-on {
+  border-color: var(--accent-gold);
+  color: #ffe9b0;
+}
+
+/* Panels -------------------------------------------------------------- */
+.menu-card, .action-panel, .faction-boards-panel, .log-panel, .match-charts-card,
+.hirelings-panel, .lobby-main, .lobby-chat, .modal-box {
+  background: linear-gradient(180deg, #2f2318 0%, #271d14 100%);
+  border-color: var(--border-warm);
+  box-shadow: var(--shadow-panel);
+}
+.log-panel h4, .match-charts-card h4, .hirelings-panel h4, .action-box h4, .menu-card h2 {
+  letter-spacing: 0.02em;
+}
+.action-box, .faction-mat, .rules-card, .seat-row {
+  background: linear-gradient(180deg, #382b1f, #30251a);
+}
+.mat-card {
+  background: rgba(20, 14, 9, 0.45);
+}
+
+/* Top bar: dark-stained wood */
+.game-topbar {
+  background:
+    repeating-linear-gradient(92deg, rgba(255, 255, 255, 0.018) 0 2px, transparent 2px 9px),
+    linear-gradient(180deg, #2b1e13, #1a120b);
+  border-bottom: 2px solid #5a4430;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+.brand-logo {
+  font-size: 1.45rem;
+  letter-spacing: 0.18em;
+  background: linear-gradient(180deg, #ffe39a, #d9962e);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 0 #3a2410);
+}
+.map-badge, .room-badge, .supply-item-chip {
+  background: rgba(243, 230, 196, 0.08);
+  border-color: #6b5238;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Phase pills */
+.phase-pill {
+  transition: background 0.3s, color 0.3s, transform 0.3s var(--ease-pop);
+  letter-spacing: 0.06em;
+}
+.phase-pill.active {
+  background: linear-gradient(180deg, #ffd977, #d9a13a);
+  transform: scale(1.08);
+  box-shadow: 0 0 10px rgba(232, 184, 74, 0.45);
+}
+
+/* Hand cards: little parchment cards with a suit band */
+.hand-card {
+  --suit: #8a7a68;
+  position: relative;
+  background: linear-gradient(180deg, #fbf1d8, #ecdcb4);
+  border: 1.5px solid #7a6144;
+  border-top: 6px solid var(--suit);
+  border-radius: 9px;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35);
+  transition: transform 0.18s var(--ease-pop), box-shadow 0.18s;
+  animation: card-deal 0.38s var(--ease-pop) both;
+}
+.hand-card:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 10px 18px rgba(0, 0, 0, 0.45);
+}
+.hand-card.selected {
+  border-color: var(--accent-orange);
+  border-top-color: var(--suit);
+  box-shadow: 0 0 0 2px var(--accent-orange), 0 10px 20px rgba(0, 0, 0, 0.45);
+  transform: translateY(-5px);
+}
+.hand-card-name {
+  font-family: var(--font-display);
+}
+@keyframes card-deal {
+  from { opacity: 0; transform: translateY(14px) rotate(-2deg); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Prompt banner gently pulses to draw attention */
+.prompt-banner {
+  background: linear-gradient(180deg, #45291a, #331e12);
+  position: relative;
+  animation: slide-down 0.3s ease-out both;
+}
+.prompt-banner::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 11px;
+  box-shadow: 0 0 16px rgba(216, 102, 44, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  animation: soft-pulse 2.2s ease-in-out infinite;
+}
+
+/* Faction tabs */
+.faction-tab {
+  position: relative;
+  background: linear-gradient(180deg, #3a2c1f, #2f2418);
+  transition: transform 0.15s, background 0.2s;
+}
+.faction-tab:hover {
+  transform: translateY(-1px);
+}
+.faction-tab.selected {
+  background: linear-gradient(180deg, #54412e, #433325);
+}
+.faction-tab.active-turn::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 10px;
+  box-shadow: 0 0 14px 2px rgba(232, 184, 74, 0.6);
+  opacity: 0;
+  pointer-events: none;
+  animation: soft-pulse 1.8s ease-in-out infinite;
+}
+.vp-float {
+  position: absolute;
+  right: 6px;
+  top: -6px;
+  font: 900 0.95rem var(--font-display);
+  color: #ffe08a;
+  text-shadow: 0 1px 0 #3a2410, 0 0 6px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  animation: vp-float 1.2s ease-out forwards;
+}
+.vp-float.is-loss {
+  color: #ff9a8a;
+}
+@keyframes vp-float {
+  0% { opacity: 0; transform: translateY(6px) scale(0.7); }
+  18% { opacity: 1; transform: translateY(-2px) scale(1.15); }
+  100% { opacity: 0; transform: translateY(-22px) scale(1); }
+}
+
+/* Log */
+.log-line {
+  animation: log-in 0.35s ease-out both;
+  padding: 1px 0;
+  border-bottom: 1px dashed rgba(255, 230, 180, 0.06);
+}
+@keyframes log-in {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Toasts, banners, modal */
+.error-toast {
+  animation: slide-down 0.25s ease-out both;
+}
+.victory-banner {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(90deg, #5a4216, #2e220c 70%);
+  animation: slide-down 0.5s var(--ease-pop) both;
+}
+.victory-banner h2 {
+  margin: 0;
+  color: #ffe39a;
+}
+.victory-banner::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 240, 190, 0.28) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: shine 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+.victory-banner .faction-emblem {
+  animation: crest-bob 2.4s ease-in-out infinite;
+}
+.modal-backdrop {
+  animation: fade-in 0.2s ease-out both;
+}
+.modal-box {
+  animation: modal-in 0.28s var(--ease-pop) both;
+}
+
+@keyframes slide-down {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes soft-pulse {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
+}
+@keyframes shine {
+  0% { transform: translateX(-100%); }
+  55%, 100% { transform: translateX(100%); }
+}
+@keyframes crest-bob {
+  0%, 100% { transform: translateY(0) rotate(-3deg); }
+  50% { transform: translateY(-4px) rotate(3deg); }
+}
+
+/* Menu hero ---------------------------------------------------------- */
+.menu-hero {
+  position: relative;
+  overflow: hidden;
+  padding: 0;
+  min-height: 220px;
+  border: 2px solid #6b4f33;
+  box-shadow: 0 0 0 4px #1b120a, 0 14px 34px rgba(0, 0, 0, 0.5);
+  background: #1e150d;
+}
+.menu-hero-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.menu-hero .menu-title-row {
+  position: relative;
+  padding: 22px 26px 70px;
+  align-items: flex-start;
+}
+.menu-hero h1 {
+  font-size: 3.4rem;
+  letter-spacing: 0.22em;
+  background: linear-gradient(180deg, #fff1c2 10%, #f0b54a 60%, #b8681c);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 0 #3a2410) drop-shadow(0 6px 12px rgba(0, 0, 0, 0.55));
+  animation: title-rise 0.9s var(--ease-pop) both;
+}
+.menu-subtitle {
+  color: #f3e3bf;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  max-width: 640px;
+  animation: fade-in 1.2s 0.2s ease-out both;
+}
+@keyframes title-rise {
+  from { opacity: 0; transform: translateY(16px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+.hero-crest {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: crest-in 0.6s var(--ease-pop) both;
+}
+@keyframes crest-in {
+  from { opacity: 0; transform: translateY(18px) scale(0.6); }
+  to { opacity: 1; transform: none; }
+}
+.hero-lantern {
+  animation: soft-pulse 3.6s ease-in-out infinite;
+}
+
+/* Board stage & layers ---------------------------------------------- */
+.board-stage {
+  position: relative;
+  width: 100%;
+}
+.board-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+.board-terrain,
+.board-water,
+.board-ambient {
+  /* own compositing layers: terrain rasterises once, water/ambient animate alone */
+  will-change: transform;
+  transform: translateZ(0);
+}
+.board-main {
+  pointer-events: auto;
+}
+.board-main .forest,
+.board-main .burrow,
+.board-main .closed-path {
+  pointer-events: none;
+}
+
+.river-flow {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.6);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 5 28;
+  animation: river-flow 3.4s linear infinite;
+}
+@keyframes river-flow {
+  to { stroke-dashoffset: -66; }
+}
+.lake-ripple {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.4);
+  stroke-width: 2;
+  stroke-dasharray: 3 22;
+  animation: river-flow 9s linear infinite;
+}
+
+/* Clearings */
+.clearing {
+  cursor: pointer;
+}
+.clearing .glade-edge {
+  transition: stroke 0.2s;
+}
+.clearing:hover .glade-edge {
+  stroke: #ffe39a;
+}
+.clearing:focus {
+  outline: none;
+}
+.clearing-ruler-ring {
+  transition: stroke 0.45s ease;
+}
+.clearing-select-ring {
+  fill: none;
+  stroke: #ffd966;
+  stroke-width: 4;
+  stroke-dasharray: 11 6.5;
+  stroke-linecap: round;
+  animation: select-spin 5s linear infinite;
+}
+@keyframes select-spin {
+  to { stroke-dashoffset: -105; }
+}
+.ruler-ribbon {
+  animation: ribbon-in 0.35s var(--ease-pop) both;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes ribbon-in {
+  from { opacity: 0; transform: scaleX(0.4); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Pieces pop in when they first appear (keyed by piece id / count) */
+.pc-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pc-pop 0.42s var(--ease-pop) both;
+}
+@keyframes pc-pop {
+  0% { opacity: 0; transform: scale(0.3); }
+  60% { opacity: 1; }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* Transient FX */
+.fx-move {
+  animation: fx-move 0.62s cubic-bezier(0.45, 0.05, 0.35, 1) both;
+}
+.fx-hop {
+  animation: fx-hop 0.62s ease-in-out both;
+}
+.fx-trail {
+  animation: fx-trail 0.7s linear both;
+}
+@keyframes fx-move {
+  from { transform: translate(var(--ax), var(--ay)); }
+  to { transform: translate(var(--bx), var(--by)); }
+}
+@keyframes fx-hop {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-28px); }
+}
+@keyframes fx-trail {
+  0% { opacity: 0; }
+  12%, 78% { opacity: 0.95; }
+  100% { opacity: 0; }
+}
+.fx-sparkle, .fx-ring, .fx-burst, .fx-swords, .fx-puff {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.fx-sparkle {
+  animation: fx-sparkle 0.7s ease-out both;
+}
+.fx-ring {
+  animation: fx-ring 0.7s ease-out both;
+}
+@keyframes fx-sparkle {
+  from { opacity: 1; transform: scale(0.2); }
+  to { opacity: 0; transform: scale(1.5); }
+}
+@keyframes fx-ring {
+  from { opacity: 0.9; transform: scale(0.4); }
+  to { opacity: 0; transform: scale(1.9); }
+}
+.fx-puff {
+  animation: fx-puff 0.85s ease-out both;
+}
+@keyframes fx-puff {
+  from { opacity: 0.9; transform: translate(0, 0) scale(0.4); }
+  to { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.35); }
+}
+.fx-float {
+  animation: fx-float 0.9s ease-out both;
+}
+@keyframes fx-float {
+  0% { opacity: 0; transform: translateY(4px); }
+  20% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-26px); }
+}
+.fx-burst {
+  animation: fx-burst 0.8s ease-out both;
+}
+@keyframes fx-burst {
+  from { opacity: 0.95; transform: scale(0.2); }
+  to { opacity: 0; transform: scale(1.25); }
+}
+.fx-swords {
+  animation: fx-swords 0.85s var(--ease-pop) both;
+}
+@keyframes fx-swords {
+  0% { opacity: 0; transform: scale(0.2) rotate(-30deg); }
+  30% { opacity: 1; transform: scale(1.15) rotate(0deg); }
+  75% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.05); }
+}
+
+/* Ambient particles */
+.board-ambient {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.ambient-col {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: 16px;
+  animation-name: ambient-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+.ambient-spot {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+}
+.ambient-p {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  border-radius: 50%;
+  animation-iteration-count: infinite;
+  animation-timing-function: ease-in-out;
+  will-change: transform, opacity;
+}
+@keyframes ambient-fall {
+  from { transform: translateY(-8%); }
+  to { transform: translateY(104%); }
+}
+.ambient-leaf .ambient-p {
+  border-radius: 85% 0 85% 0;
+  opacity: 0.9;
+  animation-name: leaf-sway;
+}
+@keyframes leaf-sway {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  50% { transform: translateX(var(--drift)) rotate(200deg); }
+}
+.ambient-snow .ambient-p {
+  opacity: 0.85;
+  animation-name: snow-sway;
+}
+@keyframes snow-sway {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(calc(var(--drift) * 0.4)); }
+}
+.ambient-firefly .ambient-p,
+.ambient-mote .ambient-p {
+  box-shadow: 0 0 8px 3px currentColor;
+  animation-name: firefly;
+}
+.ambient-mote .ambient-p {
+  box-shadow: none;
+  opacity: 0.6;
+}
+@keyframes firefly {
+  0% { opacity: 0; transform: translate(0, 0); }
+  30% { opacity: 0.95; }
+  50% { transform: translate(calc(var(--drift) * 0.35), -18px); }
+  70% { opacity: 0.2; }
+  100% { opacity: 0; transform: translate(calc(var(--drift) * 0.6), 6px); }
+}
+
+/* Turn banner */
+.turn-banner {
+  --fc: #e8b84a;
+  position: absolute;
+  top: 3.5%;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 26px 7px;
+  background: linear-gradient(180deg, #fbf1d8, #e6d2a2);
+  color: var(--ink);
+  border: 2px solid var(--fc);
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 0 0 3px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  animation: turn-banner 1.9s ease both;
+  white-space: nowrap;
+}
+.turn-banner::before,
+.turn-banner::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  background: var(--fc);
+  transform: translateY(-50%) rotate(45deg);
+}
+.turn-banner::before { left: -8px; }
+.turn-banner::after { right: -8px; }
+.turn-banner-turn {
+  font: 700 0.68rem var(--font-display);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+.turn-banner-name {
+  font: 700 1.15rem var(--font-display);
+}
+@keyframes turn-banner {
+  0% { opacity: 0; transform: translate(-50%, -14px) scale(0.92); }
+  14% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  76% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -8px) scale(0.98); }
+}
+
+.supply-item-chip .item-icon,
+.hand-card .item-icon {
+  transition: transform 0.15s var(--ease-pop);
+}
+.supply-item-chip:hover .item-icon {
+  transform: translateY(-2px) rotate(-4deg);
+}
+
+/* Motion preferences -------------------------------------------------- */
+.fx-off *,
+.fx-off *::before,
+.fx-off *::after {
+  animation-duration: 0.001s !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  transition-duration: 0.001s !important;
+}
+.fx-off .fx-ambient {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001s !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.001s !important;
+  }
+  .fx-ambient {
+    display: none;
+  }
+}
