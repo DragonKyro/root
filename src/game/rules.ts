@@ -1,10 +1,16 @@
 import {
   ALL_CARDS,
+  DUCHY_MINISTERS,
   EYRIE_LEADERS,
   FACTIONS,
 } from './cards';
-import { MAP_SPECS } from './maps';
+import { effectiveMapLinks } from './maps';
 import { rngInt, shuffleWithRng } from './rng';
+import { DUCHY_BOT_MINISTERS } from './bots/meta';
+import { controlledHirelingRulePresence, controlsHireling, uncontrolledHirelingRulePresence } from './hirelingPieces';
+import { hasRavenSentriesNimble, hirelingBuildingCountIn } from './hirelingPieces';
+// Function-only use (import cycle with hirelings.ts is safe: nothing runs at module load).
+import { removeEnemyHirelingPiecesInClearing } from './hirelings';
 import type {
   BaseSuit,
   BuildingType,
@@ -134,7 +140,8 @@ export function openBuildingSlots(clearing: ClearingState, state?: GameState): n
   const extra = state && (clearing.landmarks.includes('elderTreetop') || state.elderTreetopClearingId === clearing.id) ? 1 : 0;
   const ruinOccupied = clearing.ruinItems.length > 0 ? 1 : 0;
   const scorched = clearing.tokens.some((t) => t.type === 'scorched_earth') ? clearing.slots : 0;
-  return Math.max(0, clearing.slots + extra - clearing.buildings.length - ruinOccupied - scorched);
+  const hirelingBuildings = state ? hirelingBuildingCountIn(state, clearing.id) : 0; // e.g. Vault Keepers' vaults
+  return Math.max(0, clearing.slots + extra - clearing.buildings.length - ruinOccupied - scorched - hirelingBuildings);
 }
 
 export function hasFactionPieceInClearing(state: GameState, faction: FactionId, clearingId: number): boolean {
@@ -241,14 +248,9 @@ export function getClearingRuler(
       total += c.tokens.filter((t) => t.owner === f).length * 2;
     }
 
-    // Controlled Hireling warriors
-    if (!forDominance) {
-      for (const h of state.hirelings) {
-        if (h.controller === f) {
-          total += c.hirelingWarriors[h.id] ?? 0;
-        }
-      }
-    }
+    // H.3.1: controlled hireling warriors and buildings count as the controller's own for rule
+    // (no exception for dominance, unlike Mercenaries 11.2.7.III).
+    total += controlledHirelingRulePresence(state, f, clearingId);
 
     scores[f] = total;
   }
@@ -265,8 +267,13 @@ export function getClearingRuler(
     }
   }
 
+  // H.3.1: uncontrolled hirelings rule clearings as if they were players (2.5).
+  const hirelingPresence = uncontrolledHirelingRulePresence(state, clearingId);
+  if (hirelingPresence > maxScore) return null; // a hireling rules here
+  const tiedWithHireling = hirelingPresence > 0 && hirelingPresence === maxScore;
+
   if (maxScore === 0) return null;
-  if (leaders.length === 1) return leaders[0]!;
+  if (leaders.length === 1 && !tiedWithHireling) return leaders[0]!;
 
   // 7.2.2 Lords of the Forest (Eyrie)
   if (leaders.includes('eyrie') && hasFactionPieceInClearing(state, 'eyrie', clearingId)) {
@@ -300,8 +307,10 @@ export function canPlaceInClearing(state: GameState, faction: FactionId, clearin
   }
 
   // 13.7.2 Snare: While a snare token is face up, enemy pieces cannot be placed in or moved from its clearing
+  // (Rootbotics 11.8.2: bots ignore snares when targeting; bot code removes the snare instead of acting.)
   if (
     faction !== 'corvid' &&
+    state.players[faction]?.seatKind !== 'bot' &&
     areEnemies(state, faction, 'corvid') &&
     c.tokens.some((t) => t.type === 'plot' && t.plotType === 'snare' && t.faceUp)
   ) {
@@ -331,28 +340,141 @@ export function areClearingsConnectedByPath(
   b: number,
   ignoreClosedPaths = false,
 ): boolean {
-  const spec = MAP_SPECS[state.mapId];
-  const inPaths = spec.paths.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
+  const inPaths = mapLinks(state).paths.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
   if (!inPaths) return false;
   if (!ignoreClosedPaths && isPathClosed(state, a, b)) return false;
   return true;
 }
 
+/** Paths and river links in play (Marsh flooded clearings removed and bridged by their flood markers, M.5.2). */
+export function mapLinks(state: GameState): { paths: [number, number][]; rivers: [number, number][] } {
+  return effectiveMapLinks(state.mapId, state.floodedClearingIds ?? []);
+}
+
 export function areClearingsConnectedByRiver(state: GameState, a: number, b: number): boolean {
-  const spec = MAP_SPECS[state.mapId];
-  return spec.riverLinks.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
+  return mapLinks(state).rivers.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
+}
+
+/**
+ * M.3.5 / the Ferry landmark: a move from the Ferry's clearing to a clearing linked to it by a
+ * river (on the Lake: another coastal clearing), once per turn.
+ */
+export function isFerryMove(state: GameState, fromId: number, toId: number): boolean {
+  return (
+    state.ferryClearingId === fromId &&
+    !state.usedFerryThisTurn &&
+    fromId !== toId &&
+    Boolean(state.clearings[toId]) &&
+    areClearingsConnectedByRiver(state, fromId, toId)
+  );
+}
+
+/**
+ * Resolve a Ferry move (M.3.5): move the Ferry along with the moving pieces and the mover draws a
+ * card (a bot scores 1 VP instead, RB 12.1.1). Callers check legality with
+ * `canMoveBetween(..., { useFerry: true })`. Bots use the Ferry automatically when they move along
+ * a Ferry link that is not otherwise a path (RB 12.1.1). Returns true if the Ferry was used.
+ */
+export function takeFerry(state: GameState, faction: FactionId, fromId: number, toId: number, useFerry?: boolean): boolean {
+  if (!isFerryMove(state, fromId, toId)) return false;
+  const isBot = state.players[faction]?.seatKind === 'bot';
+  // A bot's move along a Ferry link that is neither a path nor (for river movers) a river it may use.
+  const botFerry = isBot && faction !== 'riverfolk' && faction !== 'diaspora' && !areClearingsConnectedByPath(state, fromId, toId);
+  if (!useFerry && !botFerry) return false;
+  state.clearings[fromId]!.landmarks = state.clearings[fromId]!.landmarks.filter((l) => l !== 'ferry');
+  state.clearings[toId]!.landmarks.push('ferry');
+  state.ferryClearingId = toId;
+  state.usedFerryThisTurn = true;
+  if (isBot) scoreVp(state, faction, 1, 'The Ferry (bot)');
+  else drawCards(state, faction, 1);
+  addLog(state, faction, `Took The Ferry from clearing ${fromId} to ${toId}${isBot ? '' : ' (+1 card)'}!`);
+  return true;
+}
+
+/**
+ * Law 12.2.2 The Burrow: an unsuited clearing, adjacent to each clearing with a tunnel token.
+ * Design: the Burrow is the VIRTUAL clearing id 0. It is deliberately NOT stored in
+ * `state.clearings` (so the many generic `Object.values(state.clearings)` loops — rule,
+ * dominance, scoring, setup, AI, bots, rendering — never see it). Its warriors live in
+ * `players.duchy.burrowWarriors`. Burrow-aware code: `getAdjacentClearings` / `canMoveBetween`
+ * (Duchy only), `moveWarriors` (engine.ts, via `moveBurrowWarriors`), `getClearingRuler(0)`
+ * (always the Duchy) and `warriorsAt`. Only Duchy pieces may enter it; it has no building
+ * slots and no enemy can ever be there, so no battle or placement other than Duchy
+ * Recruit/Birdsong happens in it.
+ */
+export const BURROW_ID = 0;
+
+export function isBurrow(state: GameState, clearingId: number): boolean {
+  return clearingId === BURROW_ID && Boolean(state.players.duchy);
+}
+
+/** Clearings with a tunnel token (= the clearings adjacent to the Burrow). */
+export function tunnelClearingIds(state: GameState): number[] {
+  return Object.values(state.clearings)
+    .filter((c) => c.tokens.some((t) => t.type === 'tunnel'))
+    .map((c) => c.id);
+}
+
+/** Warriors of `faction` at a clearing id, Burrow-aware. */
+export function warriorsAt(state: GameState, faction: FactionId, clearingId: number): number {
+  if (clearingId === BURROW_ID) return faction === 'duchy' ? state.players.duchy?.burrowWarriors ?? 0 : 0;
+  return state.clearings[clearingId]?.warriors[faction] ?? 0;
+}
+
+/**
+ * Move Duchy warriors into/out of the Burrow (called by engine `moveWarriors`). Legality is
+ * checked by the caller (`canMoveBetween`). Moving out of the Burrow into a sympathy clearing
+ * triggers Outrage (8.2.6).
+ */
+export function moveBurrowWarriors(
+  state: GameState,
+  faction: FactionId,
+  fromId: number,
+  toId: number,
+  count: number,
+  opts: { silent?: boolean; reason?: string } = {},
+): number {
+  const duchy = state.players.duchy;
+  if (faction !== 'duchy' || !duchy) throw new Error('Only Duchy pieces can be moved into or out of the Burrow (12.2.2).');
+  if (fromId === toId) return 0;
+  const avail = warriorsAt(state, 'duchy', fromId);
+  const moveW = Math.max(0, Math.min(avail, count));
+  if (fromId === BURROW_ID) duchy.burrowWarriors -= moveW;
+  else state.clearings[fromId]!.warriors.duchy = avail - moveW;
+  if (toId === BURROW_ID) duchy.burrowWarriors += moveW;
+  else {
+    const toC = state.clearings[toId]!;
+    toC.warriors.duchy = (toC.warriors.duchy ?? 0) + moveW;
+  }
+  const label = (id: number) => (id === BURROW_ID ? 'the Burrow' : `clearing ${id}`);
+  if (!opts.silent) {
+    addLog(state, 'duchy', `${opts.reason ? `${opts.reason}: ` : ''}Moved ${moveW} warrior(s) from ${label(fromId)} to ${label(toId)}.`);
+  }
+  if (moveW > 0 && toId !== BURROW_ID && state.clearings[toId]!.tokens.some((t) => t.type === 'sympathy')) {
+    triggerOutrage(state, 'duchy', toId, 'moved into');
+  }
+  return moveW;
 }
 
 export function getAdjacentClearings(
   state: GameState,
   clearingId: number,
   faction?: FactionId,
+  opts: { moving?: boolean } = {},
 ): number[] {
-  const spec = MAP_SPECS[state.mapId];
+  // 12.2.2 The Burrow (virtual clearing 0) is adjacent to every tunnel clearing — for the Duchy only,
+  // since non-Duchy pieces can never be moved into it.
+  if (clearingId === BURROW_ID) {
+    return faction === 'duchy' && state.players.duchy ? tunnelClearingIds(state) : [];
+  }
+  const links = mapLinks(state);
   const isBot = faction ? state.players[faction]?.seatKind === 'bot' : false;
   const adj = new Set<number>();
+  if (faction === 'duchy' && state.players.duchy && state.clearings[clearingId]?.tokens.some((t) => t.type === 'tunnel')) {
+    adj.add(BURROW_ID);
+  }
 
-  for (const [x, y] of spec.paths) {
+  for (const [x, y] of links.paths) {
     if (x === clearingId && (isBot || !isPathClosed(state, x, y))) adj.add(y);
     if (y === clearingId && (isBot || !isPathClosed(state, x, y))) adj.add(x);
   }
@@ -367,21 +489,22 @@ export function getAdjacentClearings(
       state.hirelings.some((h) => h.id === 'riverfolkFlotilla' && h.demoted && h.controller === faction);
 
     if (treatsRiversAsPaths) {
-      for (const [x, y] of spec.riverLinks) {
+      for (const [x, y] of links.rivers) {
         if (x === clearingId) adj.add(y);
         if (y === clearingId) adj.add(x);
       }
     }
 
-    // Foxburrow landmark: fox clearings are adjacent to Foxburrow while moving
+    // Foxburrow landmark: "While moving, you may treat fox clearings as adjacent to Foxburrow"
+    // (only for moves: not for connected wood, placement, Raid or other adjacency checks).
     const fromC = state.clearings[clearingId];
-    if (fromC?.landmarks.includes('foxburrow')) {
+    if (opts.moving && fromC?.landmarks.includes('foxburrow')) {
       for (const other of Object.values(state.clearings)) {
         if (other.id !== clearingId && getClearingSuits(state, other.id).includes('fox')) {
           adj.add(other.id);
         }
       }
-    } else if (getClearingSuits(state, clearingId).includes('fox')) {
+    } else if (opts.moving && getClearingSuits(state, clearingId).includes('fox')) {
       for (const other of Object.values(state.clearings)) {
         if (other.id !== clearingId && other.landmarks.includes('foxburrow')) {
           adj.add(other.id);
@@ -448,6 +571,23 @@ export function canMoveBetween(
   options?: { ignoreRule?: boolean; useFerry?: boolean },
 ): boolean {
   if (fromClearingId === toClearingId) return false;
+  // 12.2.2 The Burrow (virtual clearing 0): only Duchy pieces, only via a tunnel clearing.
+  // The Duchy always rules the Burrow, so rule is always satisfied for these moves.
+  if (fromClearingId === BURROW_ID || toClearingId === BURROW_ID) {
+    if (faction !== 'duchy' || !state.players.duchy) return false;
+    const surfaceId = fromClearingId === BURROW_ID ? toClearingId : fromClearingId;
+    const surface = state.clearings[surfaceId];
+    if (!surface || !surface.tokens.some((t) => t.type === 'tunnel')) return false;
+    if (toClearingId !== BURROW_ID && surface.tokens.some((t) => t.type === 'scorched_earth')) return false;
+    if (
+      fromClearingId !== BURROW_ID &&
+      areEnemies(state, 'duchy', 'corvid') &&
+      surface.tokens.some((t) => t.type === 'plot' && t.plotType === 'snare' && t.faceUp)
+    ) {
+      return false;
+    }
+    return true;
+  }
   const fromC = state.clearings[fromClearingId];
   const toC = state.clearings[toClearingId];
   if (!fromC || !toC) return false;
@@ -455,9 +595,10 @@ export function canMoveBetween(
   // Scorched Earth blocks moving into destination
   if (toC.tokens.some((t) => t.type === 'scorched_earth')) return false;
 
-  // Snare blocks enemy moving out of origin
+  // Snare blocks enemy moving out of origin (bots: Rootbotics 11.8.2, handled by the bot move helper)
   if (
     faction !== 'corvid' &&
+    state.players[faction]?.seatKind !== 'bot' &&
     areEnemies(state, faction, 'corvid') &&
     fromC.tokens.some((t) => t.type === 'plot' && t.plotType === 'snare' && t.faceUp)
   ) {
@@ -465,14 +606,11 @@ export function canMoveBetween(
   }
 
   const p = state.players[faction];
-  const isFerryMove =
-    options?.useFerry &&
-    state.ferryClearingId === fromClearingId &&
-    !state.usedFerryThisTurn &&
-    toC.isCoastal;
+  // M.3.5 The Ferry (ignores paths; rule is still required, even with Swimmers).
+  const ferryMove = Boolean(options?.useFerry) && isFerryMove(state, fromClearingId, toClearingId);
 
-  const adj = getAdjacentClearings(state, fromClearingId, faction);
-  if (!isFerryMove && !adj.includes(toClearingId)) return false;
+  const adj = getAdjacentClearings(state, fromClearingId, faction, { moving: true });
+  if (!ferryMove && !adj.includes(toClearingId)) return false;
 
   if (options?.ignoreRule) return true;
 
@@ -481,16 +619,18 @@ export function canMoveBetween(
     faction === 'vagabond' ||
     faction === 'vagabond2' ||
     faction === 'corvid' ||
-    faction === 'knaves' ||
-    p?.playArea.includes('ep_corvid_planners')
+    p?.playArea.includes('ep_corvid_planners') ||
+    hasRavenSentriesNimble(state, faction, fromClearingId)
   ) {
     return true;
   }
+  // (Knaves are not nimble: 18.2.4 Deepwood Runners only ignore rule moving into/out of forests,
+  // which the Knaves module handles; clearing-to-clearing moves need rule.)
 
   // Swimmers (Riverfolk & Lilypad Diaspora) ignore rule when moving along a river
   if (
     (faction === 'riverfolk' || faction === 'diaspora') &&
-    !isFerryMove &&
+    !ferryMove &&
     areClearingsConnectedByRiver(state, fromClearingId, toClearingId)
   ) {
     return true;
@@ -555,14 +695,27 @@ export function removeConnectedWood(state: GameState, targetClearingId: number, 
 }
 
 /**
- * Draw cards from the shared deck (or top of the Pond if Lilypad Diaspora is in play and requested).
+ * 16.2.3.I The Pond: whether `faction` takes the first card of a draw from the top of the Pond.
+ * Optional for every player: their standing choice (`drawFromPond`, set with `diasporaSetPondDraw`);
+ * by default only an AI-seated Diaspora does.
+ */
+export function prefersPondDraw(state: GameState, faction: FactionId): boolean {
+  const p = state.players[faction];
+  if (!p) return false;
+  if (p.drawFromPond !== undefined) return p.drawFromPond;
+  return p.seatKind === 'ai' && faction === 'diaspora';
+}
+
+/**
+ * Draw cards from the shared deck (or the first one from the top of the Pond, 16.2.3.I).
+ * `fromPond` overrides the drawing player's Pond choice (omit it to use `prefersPondDraw`).
  * Automatically reshuffles discard pile (and Pond pile per 16.2.3.II) if deck is empty.
  */
 export function drawCards(
   state: GameState,
   faction: FactionId,
   count: number,
-  preferPondFirst = false,
+  fromPond?: boolean,
 ): string[] {
   const p = state.players[faction];
   if (!p || count <= 0) return [];
@@ -570,29 +723,48 @@ export function drawCards(
   // Bot Poor Manual Dexterity: bots have no hand; if they would draw, ignore or handle per bot rules
   if (p.seatKind === 'bot') return [];
 
+  // Informants (E&P): "In Evening, if you would draw cards, ... instead take 1 ambush card" — the
+  // ambush was taken when the card was used; skip this Evening draw.
+  if (p.informantsReplaceDraw && state.turnPhase === 'evening' && state.factions[state.activePlayerIndex] === faction) {
+    p.informantsReplaceDraw = false;
+    addLog(state, faction, `Informants: ${FACTIONS[faction].shortName} took an ambush card instead of drawing ${count} card(s).`);
+    return [];
+  }
+
+  const takePond = fromPond ?? prefersPondDraw(state, faction);
   const drawn: string[] = [];
   for (let i = 0; i < count; i++) {
-    if (i === 0 && preferPondFirst && state.pondPile.length > 0) {
+    if (i === 0 && takePond && state.pondPile.length > 0) {
       const topPond = state.pondPile.pop()!;
       p.hand.push(topPond);
       drawn.push(topPond);
       continue;
     }
-    if (state.deck.length === 0) {
-      const pool = [...state.discardPile, ...state.pondPile];
-      state.discardPile = [];
-      state.pondPile = [];
-      if (pool.length === 0) break;
-      const [shuffled, nextRng] = shuffleWithRng(pool, state.rngState);
-      state.deck = shuffled;
-      state.rngState = nextRng;
-    }
+    reshuffleDeckIfEmpty(state);
     const cardId = state.deck.shift();
     if (!cardId) break;
     p.hand.push(cardId);
     drawn.push(cardId);
+    // Law 2.1: "If the deck is ever empty, shuffle the discard pile immediately."
+    reshuffleDeckIfEmpty(state);
   }
   return drawn;
+}
+
+/**
+ * Law 2.1: if the shared deck is ever empty, immediately shuffle the discard pile to form a new
+ * deck (with the Pond, 16.2.3.II). Called after every draw and discard, so cards discarded after
+ * the deck runs out are not left behind. No-op if the deck still has cards or nothing can be shuffled.
+ */
+export function reshuffleDeckIfEmpty(state: GameState): void {
+  if (state.deck.length > 0) return;
+  const pool = [...state.discardPile, ...state.pondPile];
+  if (pool.length === 0) return;
+  state.discardPile = [];
+  state.pondPile = [];
+  const [shuffled, nextRng] = shuffleWithRng(pool, state.rngState);
+  state.deck = shuffled;
+  state.rngState = nextRng;
 }
 
 /**
@@ -629,6 +801,8 @@ export function discardCard(state: GameState, cardId: string, bypassLostSouls = 
     return;
   }
   state.discardPile.push(cardId);
+  // Law 2.1: an empty deck is re-formed immediately (e.g. the deck ran out while the discard pile was empty).
+  if (state.deck.length === 0) reshuffleDeckIfEmpty(state);
 }
 
 export function discardRandomCardFromHand(state: GameState, faction: FactionId): string | null {
@@ -657,47 +831,112 @@ export function scoreVp(state: GameState, faction: FactionId, delta: number, rea
     addLog(state, faction, `${FACTIONS[faction].shortName} ${delta > 0 ? `scored +${delta}` : `lost ${Math.abs(delta)}`} VP (${reason}) → ${p.vp} VP.`);
   }
 
-  // Check Hireling thresholds (4, 8, 12) if hirelings are in play
+  // H.1.1: when a score marker enters a hireling-marker space (4 / 8 / 12) the player takes that
+  // marker; they gain a hireling from the supply at the END of their turn (hirelings.runHirelingEndOfTurn).
   if (state.hirelings.length > 0 && p.vp > oldVp) {
     for (const thresh of [4, 8, 12] as const) {
-      if (!state.hirelingThresholdsClaimed[thresh] && p.vp >= thresh) {
-        const uncontrolled = state.hirelings.filter((h) => h.controller === null);
-        if (uncontrolled.length > 0) {
-          state.hirelingThresholdsClaimed[thresh] = true;
-          state.pendingPrompts.push({
-            id: `hireling_${thresh}_${state.log.length}`,
-            kind: 'chooseHirelingFromSupply',
-            faction,
-            promptText: `You reached ${thresh} VP! Choose an uncontrolled Hireling to hire.`,
-            options: uncontrolled.map((h) => ({ key: h.id, label: h.name })),
-          });
-        }
+      if (!state.hirelingThresholdsClaimed[thresh] && oldVp < thresh && p.vp >= thresh) {
+        state.hirelingThresholdsClaimed[thresh] = true;
+        state.hirelingGainsPending ??= {};
+        state.hirelingGainsPending[faction] = (state.hirelingGainsPending[faction] ?? 0) + 1;
+        addLog(state, faction, `${FACTIONS[faction].shortName} took the "${thresh}" hireling marker: gains a hireling at the end of their turn (H.1.1).`);
       }
     }
   }
 
-  checkVictory(state);
+  if (simultaneousScoringDepth === 0) checkVictory(state);
+}
+
+let simultaneousScoringDepth = 0;
+
+/**
+ * Law 3.1.1: run `fn` (which may score several players, e.g. hits dealt simultaneously in battle)
+ * and check the 30-VP win only afterwards, so ties are broken clockwise from the current player.
+ */
+export function scoreSimultaneously(state: GameState, fn: () => void): void {
+  simultaneousScoringDepth += 1;
+  try {
+    fn();
+  } finally {
+    simultaneousScoringDepth -= 1;
+  }
+  if (simultaneousScoringDepth === 0) checkVictory(state);
+}
+
+/**
+ * Law 9.2.8: every Vagabond who wins with `winner` — those in a coalition with it, and (transitively)
+ * Vagabonds in a coalition with such a Vagabond.
+ */
+export function coalitionCoWinners(state: GameState, winner: FactionId): FactionId[] {
+  const result: FactionId[] = [];
+  const frontier: FactionId[] = [winner];
+  while (frontier.length > 0) {
+    const cur = frontier.shift()!;
+    for (const f of state.factions) {
+      if (f !== winner && !result.includes(f) && state.players[f]?.coalitionWith === cur) {
+        result.push(f);
+        frontier.push(f);
+      }
+    }
+  }
+  return result;
+}
+
+/** Record the winner and its coalition co-winners (3.1, 3.3.1, 9.2.8). */
+export function declareWinner(state: GameState, winner: FactionId, reason: string): void {
+  state.phase = 'gameOver';
+  state.winner = winner;
+  const co = coalitionCoWinners(state, winner);
+  state.coWinners = co;
+  state.coWinner = co[0] ?? null;
+  state.winReason = reason;
+  addLog(
+    state,
+    winner,
+    `VICTORY! ${reason}${co.length > 0 ? ` (in coalition with ${co.map((f) => FACTIONS[f].name).join(', ')})` : ''}`,
+  );
 }
 
 export function checkVictory(state: GameState): boolean {
   if (state.phase === 'gameOver') return true;
 
-  for (const f of state.factions) {
-    const p = state.players[f];
-    if (!p) continue;
-    if (!p.activatedDominance && !p.coalitionWith && p.vp >= 30) {
-      state.phase = 'gameOver';
-      state.winner = f;
-      const coalitionPartner = state.factions.find((other) => state.players[other]?.coalitionWith === f) ?? null;
-      state.coWinner = coalitionPartner;
-      state.winReason = `${FACTIONS[f].name} reached ${p.vp} Victory Points!`;
-      addLog(
-        state,
-        f,
-        `VICTORY! ${FACTIONS[f].name} wins with ${p.vp} VP${coalitionPartner ? ` in coalition with ${FACTIONS[coalitionPartner].name}` : ''}!`,
-      );
+  // Rootbotics "Fully Cooperative Play": the humans must each score 30 VP before any bot scores 30.
+  if (state.cooperativeBotMode) {
+    const isBotSeat = (f: FactionId): boolean => state.players[f]?.seatKind === 'bot';
+    const bot = state.factions.find((f) => isBotSeat(f) && state.players[f]!.vp >= 30);
+    if (bot) {
+      declareWinner(state, bot, `The bots win: ${FACTIONS[bot].name} reached 30 VP before every human did (cooperative play).`);
       return true;
     }
+    const humans = state.factions.filter((f) => !isBotSeat(f));
+    if (humans.length > 0 && humans.every((f) => state.players[f]!.vp >= 30)) {
+      declareWinner(state, humans[0]!, 'The humans win: every human reached 30 VP before any bot (cooperative play).');
+      state.coWinners = humans.slice(1);
+      state.coWinner = humans[1] ?? null;
+      return true;
+    }
+    return false;
+  }
+
+  // 3.1 / 3.1.1: first to 30 wins; if several reached 30 simultaneously, the tied player closest
+  // in clockwise order to the current player (including the current player) wins.
+  const n = state.factions.length;
+  const active = state.activePlayerIndex;
+  let best: FactionId | null = null;
+  let bestDist = Infinity;
+  for (let idx = 0; idx < n; idx++) {
+    const f = state.factions[idx]!;
+    const p = state.players[f];
+    if (!p || p.activatedDominance || p.coalitionWith || p.vp < 30) continue;
+    const dist = (idx - active + n) % n;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = f;
+    }
+  }
+  if (best) {
+    declareWinner(state, best, `${FACTIONS[best].name} reached ${state.players[best].vp} Victory Points!`);
+    return true;
   }
   return false;
 }
@@ -746,12 +985,7 @@ export function checkDominanceAtBirdsongStart(state: GameState, faction: Faction
   }
 
   if (won) {
-    state.phase = 'gameOver';
-    state.winner = faction;
-    const coalitionPartner = state.factions.find((other) => state.players[other]?.coalitionWith === faction) ?? null;
-    state.coWinner = coalitionPartner;
-    state.winReason = `${FACTIONS[faction].name} achieved ${suit.toUpperCase()} Dominance!`;
-    addLog(state, faction, `DOMINANCE VICTORY! ${FACTIONS[faction].name} wins by ${suit.toUpperCase()} Dominance!`);
+    declareWinner(state, faction, `${FACTIONS[faction].name} achieved ${suit.toUpperCase()} Dominance!`);
     return true;
   }
   return false;
@@ -773,18 +1007,32 @@ export function triggerOutrage(
   const actor = state.players[actorFaction];
   if (!actor) return;
 
-  // Clockwork Automated Alliance (6.2.3)
+  // Rootbotics 6.2.3 Automated Outrage: only humans trigger it; they discard a matching card (their
+  // choice) or the Alliance scores 1 VP (this does not trigger Poor Manual Dexterity).
   if (alliance.seatKind === 'bot') {
-    const matchingIdx = actor.hand.findIndex((cid) => {
+    if (actor.seatKind === 'bot') return;
+    const matching = actor.hand.filter((cid) => {
       const def = ALL_CARDS[cid];
       return def && cardMatchesClearing(state, def.suit, clearingId, true);
     });
-    if (matchingIdx >= 0) {
-      const [cid] = actor.hand.splice(matchingIdx, 1);
-      if (cid) discardCard(state, cid);
+    if (matching.length === 0) {
+      scoreVp(state, 'alliance', 1, 'Automated Outrage');
+    } else if (matching.length === 1 || actor.seatKind !== 'human') {
+      const cid = matching.find((x) => ALL_CARDS[x]?.suit !== 'bird') ?? matching[0]!;
+      actor.hand.splice(actor.hand.indexOf(cid), 1);
+      discardCard(state, cid);
       addLog(state, actorFaction, `Automated Outrage (${reason} clearing ${clearingId}): ${FACTIONS[actorFaction].shortName} discarded a matching card.`);
     } else {
-      scoreVp(state, 'alliance', 1, 'Automated Outrage');
+      state.pendingPrompts.push({
+        id: `auto_outrage_${clearingId}_${state.log.length}_${state.pendingPrompts.length}`,
+        kind: 'outragePayCard',
+        faction: actorFaction,
+        clearingId,
+        promptText: `Automated Outrage! You ${reason} sympathetic clearing ${clearingId}. Choose a matching card to discard.`,
+        options: matching.map((cid) => ({ key: cid, label: `Discard ${ALL_CARDS[cid]!.name} (${ALL_CARDS[cid]!.suit})` })),
+        defaultChoice: matching.find((x) => ALL_CARDS[x]?.suit !== 'bird') ?? matching[0],
+        data: { automated: true },
+      });
     }
     return;
   }
@@ -867,6 +1115,177 @@ export function addCardFromDeckToSupporters(state: GameState): void {
   if (cardId) addSupporterCard(state, cardId);
 }
 
+/** 8.2.4: prompt the Alliance to discard one supporter (repeated by the Alliance module until five remain). */
+export function allianceDiscardSupporterPrompt(state: GameState): GameState['pendingPrompts'][number] {
+  const alliance = state.players.alliance!;
+  return {
+    id: `alliance_discard_sup_${state.log.length}_${alliance.supporters.length}`,
+    kind: 'allianceDiscardSupporters',
+    faction: 'alliance',
+    module: 'alliance',
+    promptText: `No bases remain: discard supporters down to five (${alliance.supporters.length} now, 8.2.4). Choose a supporter to discard.`,
+    options: [...new Set(alliance.supporters)].map((sid) => ({
+      key: sid,
+      label: `Discard ${ALL_CARDS[sid]?.name ?? sid} (${ALL_CARDS[sid]?.suit})`,
+    })),
+    defaultChoice: alliance.supporters.find((sid) => ALL_CARDS[sid]?.suit !== 'bird'),
+  };
+}
+
+/**
+ * Default Riverfolk fund to commit / spend / lose when the player did not choose one:
+ * keeps as many same-owner pairs as possible (Trade Posts spend two funds of the ruler, 11.5.6.II).
+ * Prefers an owner with an odd count (smallest first), else the owner with the most funds.
+ */
+export function defaultFundOwner(funds: FactionId[]): FactionId | undefined {
+  const counts = new Map<FactionId, number>();
+  for (const f of funds) counts.set(f, (counts.get(f) ?? 0) + 1);
+  let best: FactionId | undefined;
+  let bestScore = -Infinity;
+  for (const [f, n] of counts) {
+    const score = n % 2 === 1 ? 1000 - n : n;
+    if (score > bestScore) {
+      bestScore = score;
+      best = f;
+    }
+  }
+  return best;
+}
+
+/** Remove one Riverfolk fund of `fundOwner` (returned to its owner's supply). */
+export function removeRiverfolkFund(state: GameState, fundOwner: FactionId): boolean {
+  const rf = state.players.riverfolk;
+  if (!rf) return false;
+  const idx = rf.funds.indexOf(fundOwner);
+  if (idx < 0) return false;
+  rf.funds.splice(idx, 1);
+  if (state.players[fundOwner]) state.players[fundOwner].warriorsInSupply += 1;
+  return true;
+}
+
+/** 11.2.5.I Trade Disruption: the Riverfolk remove half their funds, rounded up, choosing which. */
+export function startTradeDisruption(state: GameState): void {
+  const rf = state.players.riverfolk;
+  if (!rf) return;
+  const pending = state.pendingPrompts.find((pr) => pr.kind === 'riverfolkTradeDisruption');
+  if (pending) {
+    // Another disruption is still being resolved: queue this one (its half is computed afterwards).
+    pending.data = { ...pending.data, queued: Number(pending.data?.queued ?? 0) + 1 };
+    return;
+  }
+  continueTradeDisruption(state, Math.ceil(rf.funds.length / 2), 0);
+}
+
+/** Remove `remaining` funds (prompting a human Riverfolk when there is a real choice), then any queued disruptions. */
+export function continueTradeDisruption(state: GameState, remaining: number, queued: number): void {
+  const rf = state.players.riverfolk;
+  if (!rf) return;
+  let removed = 0;
+  for (;;) {
+    while (remaining > 0 && rf.funds.length > 0) {
+      const owners = [...new Set(rf.funds)];
+      if (owners.length > 1 && rf.seatKind === 'human') {
+        if (removed > 0) addLog(state, 'riverfolk', `Trade Disruption: removed ${removed} fund(s).`);
+        state.pendingPrompts.push({
+          id: `rf_disrupt_${state.log.length}_${state.pendingPrompts.length}`,
+          kind: 'riverfolkTradeDisruption',
+          faction: 'riverfolk',
+          module: 'riverfolk',
+          promptText: `Trade Disruption (11.2.5.I): choose a fund to remove (${remaining} more to remove).`,
+          options: owners.map((o) => ({
+            key: o,
+            label: `Remove a ${FACTIONS[o].shortName} fund (${rf.funds.filter((x) => x === o).length} in Funds)`,
+          })),
+          defaultChoice: defaultFundOwner(rf.funds),
+          data: { remaining, queued },
+        });
+        return;
+      }
+      removeRiverfolkFund(state, defaultFundOwner(rf.funds)!);
+      remaining -= 1;
+      removed += 1;
+    }
+    if (queued <= 0) break;
+    queued -= 1;
+    remaining = Math.ceil(rf.funds.length / 2);
+  }
+  if (removed > 0) addLog(state, 'riverfolk', `Trade Disruption: removed ${removed} fund(s).`);
+}
+
+/**
+ * A single removal event (one battle's hits, one Bomb, one Revolt, one Favor card...).
+ * Effects that trigger "whenever any number of X are removed" fire once per event.
+ * `BattleContext` satisfies this shape, so a battle's hits share `state.activeBattle`.
+ */
+export interface RemovalEvent {
+  duchyPriceOfFailurePaid?: boolean;
+  /**
+   * Full Removal (9.2.2.I): Vagabonds whose 3 damaged items the CALLER resolves itself (e.g. by
+   * prompting the Vagabond to choose); removeAllEnemyPiecesInClearing skips their damage.
+   */
+  vagabondDamageByCaller?: FactionId[];
+  /**
+   * Corvid Bomb (13.7.1): Rootbotics 11.8.1 — each bot (other than the Vagabot, which suffers
+   * Full Removal) loses only two pieces, warriors first, instead of all its pieces.
+   */
+  bomb?: boolean;
+}
+
+const MINISTER_RANK_ORDER: Record<string, number> = { lord: 3, noble: 2, squire: 1 };
+
+/** Swayed ministers of the highest rank (12.2.3). */
+export function highestRankSwayedMinisters(p: PlayerState): PlayerState['swayedMinisters'] {
+  let best = 0;
+  for (const m of p.swayedMinisters) best = Math.max(best, MINISTER_RANK_ORDER[DUCHY_MINISTERS[m].rank] ?? 0);
+  return p.swayedMinisters.filter((m) => (MINISTER_RANK_ORDER[DUCHY_MINISTERS[m].rank] ?? 0) === best);
+}
+
+/** Return a swayed minister to the Unswayed pile; its crown is removed from the game permanently (12.2.3). */
+export function returnSwayedMinister(state: GameState, ministerId: PlayerState['swayedMinisters'][number]): void {
+  const duchy = state.players.duchy;
+  if (!duchy) return;
+  const idx = duchy.swayedMinisters.indexOf(ministerId);
+  if (idx < 0) return;
+  duchy.swayedMinisters.splice(idx, 1);
+  addLog(state, 'duchy', `Price of Failure! ${DUCHY_MINISTERS[ministerId].name} returns to the Unswayed Ministers; its crown is removed from the game.`);
+}
+
+/**
+ * 12.2.3 The Price of Failure: whenever any number of Duchy buildings are removed, return the
+ * swayed minister of highest rank (the Duchy chooses among ties), remove its crown permanently,
+ * then discard a random card. Fires once per `event`.
+ * Human Duchy with tied ministers gets a `duchyPriceOfFailure` prompt (answered in duchy.ts).
+ */
+export function triggerPriceOfFailure(state: GameState, event?: RemovalEvent): void {
+  const duchy = state.players.duchy;
+  if (!duchy) return;
+  if (event?.duchyPriceOfFailurePaid) return;
+  if (event) event.duchyPriceOfFailurePaid = true;
+  if (duchy.seatKind === 'bot') {
+    // Rootbotics 10.2.1 Cost of Errors: remove the crown from the swayed minister closest to the bottom
+    const m = [...DUCHY_BOT_MINISTERS].reverse().find((x) => duchy.swayedMinisters.includes(x.id));
+    if (m) {
+      duchy.swayedMinisters.splice(duchy.swayedMinisters.indexOf(m.id), 1);
+      addLog(state, 'duchy', `Cost of Errors! The Drillbit Duchy lost the crown on the ${DUCHY_MINISTERS[m.id].name} (RB 10.2.1).`);
+    }
+    return;
+  }
+  const tied = highestRankSwayedMinisters(duchy);
+  if (tied.length > 1 && duchy.seatKind === 'human') {
+    state.pendingPrompts.push({
+      id: `duchy_pof_${state.log.length}_${state.pendingPrompts.length}`,
+      kind: 'duchyPriceOfFailure',
+      faction: 'duchy',
+      module: 'duchy',
+      promptText: 'Price of Failure: choose which swayed minister of highest rank returns to the Unswayed Ministers (its crown is removed permanently).',
+      options: tied.map((m) => ({ key: m, label: `Return ${DUCHY_MINISTERS[m].name}` })),
+    });
+    return; // the random discard happens after the choice (duchy.ts answerPrompt)
+  }
+  if (tied[0]) returnSwayedMinister(state, tied[0]);
+  discardRandomCardFromHand(state, 'duchy');
+}
+
 /**
  * Remove a specific building from a clearing and apply all side effects:
  * - Return to owner's track/supply
@@ -881,9 +1300,15 @@ export function removeBuildingFromClearing(
   buildingIndex: number,
   removerFaction: FactionId | null,
   inBattle = false,
+  /** One removal event (12.2.3): pass the same object for every building removed by one effect. Battles use state.activeBattle. */
+  event?: RemovalEvent,
 ): BuildingType | null {
   const c = state.clearings[clearingId];
   if (!c || buildingIndex < 0 || buildingIndex >= c.buildings.length) return null;
+  // 17.2.3 Governors: enemies of the Council cannot remove pieces at a Governing assembly outside battle (e.g. Raze).
+  if (!inBattle && removerFaction && removerFaction !== c.buildings[buildingIndex]!.owner && isGovernorBlocking(state, removerFaction, clearingId)) {
+    return null;
+  }
   const [b] = c.buildings.splice(buildingIndex, 1);
   if (!b) return null;
 
@@ -924,10 +1349,29 @@ export function removeBuildingFromClearing(
         owner.warriorsInSupply += lostOfficers;
         const anyBaseLeft = owner.basesBuilt.fox || owner.basesBuilt.rabbit || owner.basesBuilt.mouse;
         if (!anyBaseLeft && owner.supporters.length > 5) {
-          const excess = owner.supporters.splice(5);
-          for (const sid of excess) discardCard(state, sid);
+          if (owner.seatKind === 'human') {
+            // The Alliance chooses which supporters to discard (prompt answered in the Alliance module).
+            state.pendingPrompts.push(allianceDiscardSupporterPrompt(state));
+          } else {
+            // AI/bot: keep bird supporters (wild) first.
+            while (owner.supporters.length > 5) {
+              const idx = owner.supporters.findIndex((sid) => ALL_CARDS[sid]?.suit !== 'bird');
+              const [sid] = owner.supporters.splice(idx >= 0 ? idx : 0, 1);
+              if (sid) discardCard(state, sid);
+            }
+          }
         }
         addLog(state, 'alliance', `Alliance ${baseSuit} base was removed! Lost ${lostOfficers} officers and matching supporters.`);
+        if (owner.seatKind === 'bot') {
+          // Rootbotics 6.2.4 Crackdown: remove all sympathy from clearings matching the removed base
+          for (const other of Object.values(state.clearings)) {
+            if (!getClearingSuits(state, other.id).includes(baseSuit)) continue;
+            for (let i = other.tokens.length - 1; i >= 0; i--) {
+              if (other.tokens[i]!.type === 'sympathy') removeTokenFromClearing(state, other.id, i, null);
+            }
+          }
+          addLog(state, 'alliance', `Crackdown! Sympathy removed from every ${baseSuit} clearing (RB 6.2.4).`);
+        }
         break;
       }
       case 'garden_fox':
@@ -948,18 +1392,8 @@ export function removeBuildingFromClearing(
       case 'market': {
         if (b.type === 'citadel') owner.citadelsBuilt = Math.max(0, owner.citadelsBuilt - 1);
         else owner.marketsBuilt = Math.max(0, owner.marketsBuilt - 1);
-        // 12.2.3 The Price of Failure
-        if (owner.swayedMinisters.length > 0) {
-          const rankOrder: Record<string, number> = {
-            duchess: 3, baron: 3, earl: 3,
-            brigadier: 2, banker: 2, mayor: 2,
-            foremole: 1, captain: 1, marshal: 1,
-          };
-          owner.swayedMinisters.sort((x, y) => (rankOrder[y] ?? 0) - (rankOrder[x] ?? 0));
-          const lostMin = owner.swayedMinisters.shift()!;
-          addLog(state, 'duchy', `Price of Failure! Duchy lost minister ${lostMin} and its crown permanently.`);
-        }
-        discardRandomCardFromHand(state, 'duchy');
+        // 12.2.3 The Price of Failure: once per removal event (any number of buildings).
+        triggerPriceOfFailure(state, event ?? (inBattle ? state.activeBattle ?? undefined : undefined));
         break;
       }
       case 'stronghold':
@@ -1013,6 +1447,10 @@ export function removeTokenFromClearing(
 ): TokenType | null {
   const c = state.clearings[clearingId];
   if (!c || tokenIndex < 0 || tokenIndex >= c.tokens.length) return null;
+  // 17.2.3 Governors: enemies of the Council cannot remove pieces at a Governing assembly outside battle.
+  if (!options?.inBattle && removerFaction && removerFaction !== c.tokens[tokenIndex]!.owner && isGovernorBlocking(state, removerFaction, clearingId)) {
+    return null;
+  }
   const [t] = c.tokens.splice(tokenIndex, 1);
   if (!t) return null;
 
@@ -1035,14 +1473,16 @@ export function removeTokenFromClearing(
     case 'tradepost_fox':
     case 'tradepost_rabbit':
     case 'tradepost_mouse': {
-      // 11.2.5.I Trade Disruption: remove half of funds rounded up, remove trade post permanently
-      if (owner) {
-        const halfFunds = Math.ceil(owner.funds.length / 2);
-        const removedFunds = owner.funds.splice(0, halfFunds);
-        for (const fOwner of removedFunds) {
-          if (state.players[fOwner]) state.players[fOwner].warriorsInSupply += 1;
-        }
+      // 11.2.5.I Trade Disruption: remove half of funds rounded up (Riverfolk choose which), remove trade post permanently
+      // (its track space stays uncovered: tradePostsBuilt stays true, so it can never be placed again).
+      if (owner?.seatKind === 'bot') {
+        // Rootbotics 9.2.2: a removed trade post returns to the Riverfolk Robots' faction board.
+        const suit = t.type.replace('tradepost_', '') as BaseSuit;
+        const slot = owner.tradePostsBuilt[suit].lastIndexOf(true);
+        if (slot >= 0) owner.tradePostsBuilt[suit][slot] = false;
+        break;
       }
+      if (owner) startTradeDisruption(state);
       break;
     }
     case 'tunnel':
@@ -1052,8 +1492,9 @@ export function removeTokenFromClearing(
       if (owner && t.plotType) {
         owner.plotsInSupply.push(t.plotType);
         // 13.7.4 Raid: place 1 warrior in each adjacent clearing unless removed by Exposure
+        // (adjacency by path: no movement-only effects such as Riverboats/Foxburrow apply to placement).
         if (t.plotType === 'raid' && !options?.byExposure) {
-          for (const adjId of getAdjacentClearings(state, clearingId, 'corvid')) {
+          for (const adjId of getAdjacentClearings(state, clearingId)) {
             if (owner.warriorsInSupply > 0 && canPlaceInClearing(state, 'corvid', adjId)) {
               const adjC = state.clearings[adjId]!;
               adjC.warriors.corvid = (adjC.warriors.corvid ?? 0) + 1;
@@ -1073,8 +1514,33 @@ export function removeTokenFromClearing(
       vpAward = 2;
       if (t.relic) {
         t.relic.faceUp = true;
-        const adjForest = Object.values(state.forests).find((f) => f.adjacentClearings.includes(clearingId)) ?? Object.values(state.forests)[0];
-        if (adjForest) adjForest.relics.push(t.relic);
+        // The remover chooses ANY forest. Default (AI / no remover): the forest touching the fewest
+        // Keepers-ruled clearings, preferring forests adjacent to this clearing on ties.
+        const keepersAround = (f: { adjacentClearings: number[] }) =>
+          f.adjacentClearings.filter((cid) => getClearingRuler(state, cid) === 'keepers').length;
+        const ranked = Object.values(state.forests).sort(
+          (a, b) =>
+            keepersAround(a) - keepersAround(b) ||
+            Number(b.adjacentClearings.includes(clearingId)) - Number(a.adjacentClearings.includes(clearingId)),
+        );
+        const remover = removerFaction ? state.players[removerFaction] : undefined;
+        if (remover && removerFaction !== 'keepers' && remover.seatKind === 'human' && ranked.length > 1) {
+          state.pendingPrompts.push({
+            id: `prized_trophies_${t.relic.id}_${state.log.length}`,
+            kind: 'keepersPrizedTrophies',
+            faction: removerFaction!,
+            module: 'keepers',
+            promptText: `Prized Trophies: place the removed ${t.relic.type} relic (${t.relic.value}) face up in any forest (15.2.5).`,
+            options: ranked.map((f) => ({
+              key: f.id,
+              label: `${f.name} (by clearings ${f.adjacentClearings.join(', ')})`,
+            })),
+            defaultChoice: ranked[0]!.id,
+            data: { relic: t.relic },
+          });
+        } else if (ranked[0]) {
+          ranked[0].relics.push(t.relic);
+        }
       }
       break;
     }
@@ -1100,12 +1566,24 @@ export function removeTokenFromClearing(
     case 'acclaim': {
       if (owner) {
         owner.acclaimInSupply += 1;
-        // 18.2.7 Run Away: place 1 Skunk in an adjacent forest
+        // 18.2.7 Run Away: the enemy who removed it chooses an adjacent forest; the Knaves place 1 Skunk there.
         if (removerFaction && removerFaction !== 'knaves' && owner.warriorsInSupply > 0) {
-          const adjForest = Object.values(state.forests).find((f) => f.adjacentClearings.includes(clearingId));
-          if (adjForest) {
-            adjForest.skunks += 1;
+          const adjForests = Object.values(state.forests).filter((f) => f.adjacentClearings.includes(clearingId));
+          const remover = state.players[removerFaction];
+          if (adjForests.length > 1 && remover?.seatKind === 'human') {
+            state.pendingPrompts.push({
+              id: `runaway_${clearingId}_${state.log.length}_${state.pendingPrompts.length}`,
+              kind: 'knavesRunAway',
+              faction: removerFaction,
+              module: 'knaves',
+              clearingId,
+              promptText: `Run Away (18.2.7): choose the forest adjacent to clearing ${clearingId} where the Knaves place 1 Skunk.`,
+              options: adjForests.map((f) => ({ key: f.id, label: `Skunk to ${f.name}` })),
+            });
+          } else if (adjForests[0]) {
+            adjForests[0].skunks += 1;
             owner.warriorsInSupply -= 1;
+            addLog(state, 'knaves', `Run Away: 1 Skunk placed in ${adjForests[0].name}.`);
           }
         }
       }
@@ -1134,10 +1612,12 @@ export function removeTokenFromClearing(
  */
 export function triggerFearsComeToPass(state: GameState, enemyFaction: FactionId): void {
   const diaspora = state.players.diaspora;
-  if (!diaspora || enemyFaction === 'diaspora') return;
+  if (!diaspora || enemyFaction === 'diaspora' || !areEnemies(state, 'diaspora', enemyFaction)) return;
   let flippedCount = 0;
   for (const c of Object.values(state.clearings)) {
     if (!hasFactionPieceInClearing(state, enemyFaction, c.id)) continue;
+    // 17.2.3 Governors: the Diaspora cannot flip pieces at a Governing assembly.
+    if (isGovernorBlocking(state, 'diaspora', c.id)) continue;
     const enclave = c.tokens.find((t) => t.type === 'enclave_peaceful');
     if (enclave) {
       enclave.type = 'enclave_militant';
@@ -1167,6 +1647,10 @@ export function removeWarriorsFromClearing(
   const c = state.clearings[clearingId];
   const targetPlayer = state.players[targetFaction];
   if (!c || !targetPlayer || count <= 0) return 0;
+  // 17.2.3 Governors: enemies of the Council cannot remove pieces at a Governing assembly outside battle.
+  if (!options?.inBattle && removerFaction && removerFaction !== targetFaction && isGovernorBlocking(state, removerFaction, clearingId)) {
+    return 0;
+  }
 
   let removed = 0;
   const regularCount = c.warriors[targetFaction] ?? 0;
@@ -1192,13 +1676,18 @@ export function removeWarriorsFromClearing(
 
   if (removed === 0) return 0;
 
+  // Coffin Makers (E&P): count removed warriors for its owner's next Birdsong (they still go to supply).
+  if (state.factions.some((f) => state.players[f]?.playArea.includes('ep_coffin_makers'))) {
+    state.coffinMakersCount = (state.coffinMakersCount ?? 0) + removed;
+  }
+
   // Law 10.2.3 Revenge (Lizard Cult): defending Cult warriors removed in battle go to Acolytes box
-  if (targetFaction === 'lizard' && options?.isDefendingInBattle) {
-    targetPlayer.acolytes += regularRemoved;
-  } else if (targetFaction === 'lizard' && targetPlayer.seatKind === 'bot') {
-    // 8.2.2 Robot Revenge: place 1 in Acolytes box
+  if (targetFaction === 'lizard' && targetPlayer.seatKind === 'bot' && regularRemoved > 0) {
+    // RB 8.2.2 Robot Revenge: whenever any number of Lizard warriors are removed, place one in the Acolytes box
     targetPlayer.acolytes += 1;
-    targetPlayer.warriorsInSupply += Math.max(0, regularRemoved - 1);
+    targetPlayer.warriorsInSupply += regularRemoved - 1;
+  } else if (targetFaction === 'lizard' && options?.isDefendingInBattle) {
+    targetPlayer.acolytes += regularRemoved;
   } else {
     targetPlayer.warriorsInSupply += regularRemoved;
   }
@@ -1242,10 +1731,11 @@ export function removeWarriorsFromClearing(
     }
   }
 
-  // Law 9.2.9.III Hostile Status & Infamy for Vagabond
+  // Law 9.2.9.III Hostile Status & Infamy for Vagabond (the Vagabot has no relationships; it scores RB 7.5.4 below)
   if (
     removerFaction &&
     (removerFaction === 'vagabond' || removerFaction === 'vagabond2') &&
+    state.players[removerFaction]?.seatKind !== 'bot' &&
     areEnemies(state, removerFaction, targetFaction)
   ) {
     const vb = state.players[removerFaction];
@@ -1275,22 +1765,52 @@ export function removeWarriorsFromClearing(
     scoreVp(state, removerFaction, removed, 'Vagabot Battle');
   }
 
-  // Mousehold landmark: if warriors are removed in battle from another mouse clearing, may place at Mousehold
-  if (options?.inBattle) {
-    const mouseholdClearing = Object.values(state.clearings).find((cl) => cl.landmarks.includes('mousehold'));
-    if (
-      mouseholdClearing &&
-      mouseholdClearing.id !== clearingId &&
-      getClearingSuits(state, clearingId).includes('mouse') &&
-      targetPlayer.warriorsInSupply >= regularRemoved
-    ) {
-      mouseholdClearing.warriors[targetFaction] = (mouseholdClearing.warriors[targetFaction] ?? 0) + regularRemoved;
-      targetPlayer.warriorsInSupply -= regularRemoved;
-      addLog(state, targetFaction, `Mousehold: ${regularRemoved} ${FACTIONS[targetFaction].shortName} warrior(s) retreated to Mousehold.`);
-    }
+  // Mousehold landmark: warriors removed in battle from another mouse clearing may be placed at Mousehold.
+  if (options?.inBattle && regularRemoved > 0) {
+    mouseholdAfterRemoval(state, clearingId, targetFaction, regularRemoved, Boolean(options.isDefendingInBattle));
   }
 
   return removed;
+}
+
+/**
+ * Mousehold (Homeland landmark): "In battle, whenever a player's warriors are removed from a mouse
+ * clearing except Mousehold, they may place them at Mousehold." Optional (humans are asked; AI and
+ * bots accept) and subject to placement limits (keep, snares, Governors, Scorched Earth).
+ */
+function mouseholdAfterRemoval(state: GameState, clearingId: number, faction: FactionId, removedWarriors: number, isDefending: boolean): void {
+  const mh = Object.values(state.clearings).find((cl) => cl.landmarks.includes('mousehold'));
+  if (!mh || mh.id === clearingId || !getClearingSuits(state, clearingId).includes('mouse')) return;
+  const p = state.players[faction];
+  if (!p) return;
+  // Only warriors that went to the supply can be placed (Revenge puts defending Cult warriors in the Acolytes box).
+  let n = removedWarriors;
+  if (faction === 'lizard' && p.seatKind === 'bot') n -= 1;
+  else if (faction === 'lizard' && isDefending) n = 0;
+  // Field Hospitals rescues the same warriors: don't offer both for one removal.
+  if (faction === 'marquise' && state.pendingPrompts.some((pr) => pr.kind === 'fieldHospitals' && pr.clearingId === clearingId)) return;
+  if (faction === 'marquise' && p.seatKind === 'ai' && state.log[state.log.length - 1]?.text.startsWith('Field Hospitals!')) return;
+  n = Math.min(n, p.warriorsInSupply);
+  if (n <= 0 || !canPlaceInClearing(state, faction, mh.id)) return;
+  if (p.seatKind === 'human') {
+    state.pendingPrompts.push({
+      id: `mousehold_${faction}_${clearingId}_${state.log.length}_${state.pendingPrompts.length}`,
+      kind: 'landmarkMousehold',
+      faction,
+      clearingId: mh.id,
+      count: n,
+      promptText: `Mousehold: place your ${n} removed warrior(s) at Mousehold (clearing ${mh.id})?`,
+      options: [
+        { key: 'place', label: `Place ${n} warrior(s) at Mousehold` },
+        { key: 'decline', label: 'No, leave them in the supply' },
+      ],
+      defaultChoice: 'place',
+    });
+    return;
+  }
+  mh.warriors[faction] = (mh.warriors[faction] ?? 0) + n;
+  p.warriorsInSupply -= n;
+  addLog(state, faction, `Mousehold: ${n} ${FACTIONS[faction].shortName} warrior(s) placed at Mousehold.`);
 }
 
 /**
@@ -1302,18 +1822,37 @@ export function removeAllEnemyPiecesInClearing(
   state: GameState,
   clearingId: number,
   actorFaction: FactionId,
+  /** Shared across clearings when one effect clears several (e.g. Favor cards), so Price of Failure fires once (12.2.3). */
+  event: RemovalEvent = {},
 ): void {
   const c = state.clearings[clearingId];
   if (!c) return;
+  // 17.2.3 Governors: enemies of the Council cannot remove pieces at a Governing assembly (Favor, Revolt, Bomb...).
+  if (isGovernorBlocking(state, actorFaction, clearingId)) return;
+
+  // Enemy hireling pieces are removed too (Appendix H).
+  removeEnemyHirelingPiecesInClearing(state, clearingId, actorFaction);
 
   for (const enemy of state.factions) {
     if (!areEnemies(state, actorFaction, enemy)) continue;
 
     if (enemy === 'vagabond' || enemy === 'vagabond2') {
       const vb = state.players[enemy];
-      if (vb && vb.vagabondClearingOrForest === String(clearingId)) {
+      if (vb && vb.vagabondClearingOrForest === String(clearingId) && !event.vagabondDamageByCaller?.includes(enemy)) {
         damageVagabondItems(state, enemy, 3);
         addLog(state, enemy, `${FACTIONS[enemy].shortName} damaged 3 items from full clearing removal in clearing ${clearingId}.`);
+      }
+      continue;
+    }
+
+    if (event.bomb && state.players[enemy]?.seatKind === 'bot') {
+      // Rootbotics 11.8.1: remove two pieces of each bot, warriors first (then tokens before buildings, 1.2.1)
+      let left = 2 - removeWarriorsFromClearing(state, clearingId, enemy, Math.min(2, c.warriors[enemy] ?? 0), actorFaction);
+      for (let i = c.tokens.length - 1; i >= 0 && left > 0; i--) {
+        if (c.tokens[i]!.owner === enemy && removeTokenFromClearing(state, clearingId, i, actorFaction, { inBattle: false })) left -= 1;
+      }
+      for (let i = c.buildings.length - 1; i >= 0 && left > 0; i--) {
+        if (c.buildings[i]!.owner === enemy && removeBuildingFromClearing(state, clearingId, i, actorFaction, false, event)) left -= 1;
       }
       continue;
     }
@@ -1330,7 +1869,7 @@ export function removeAllEnemyPiecesInClearing(
 
     for (let i = c.buildings.length - 1; i >= 0; i--) {
       if (c.buildings[i]!.owner === enemy) {
-        removeBuildingFromClearing(state, clearingId, i, actorFaction, false);
+        removeBuildingFromClearing(state, clearingId, i, actorFaction, false, event);
       }
     }
 
@@ -1342,11 +1881,24 @@ export function removeAllEnemyPiecesInClearing(
   }
 }
 
-export function damageVagabondItems(state: GameState, vbFaction: FactionId, hits: number): number {
+/**
+ * 9.2.7 Taking Hits / 9.2.2.I Full Removal: damage up to `hits` undamaged items of the Vagabond.
+ * `itemIds` are the items the Vagabond chose (validated); any remaining hits use the default order:
+ * exhausted undamaged items first, then unexhausted ones (also the Vagabot rule, RB 7.2.5).
+ * Returns the number of items damaged (remaining hits are ignored when no undamaged items remain).
+ */
+export function damageVagabondItems(state: GameState, vbFaction: FactionId, hits: number, itemIds: string[] = []): number {
   const vb = state.players[vbFaction];
   if (!vb || hits <= 0) return 0;
+  if (new Set(itemIds).size !== itemIds.length) throw new Error('Choose each item to damage only once (9.2.7).');
+  if (itemIds.length > hits) throw new Error(`Choose at most ${hits} item(s) to damage (9.2.7).`);
   let damaged = 0;
-  // Damage exhausted undamaged items first, then unexhausted undamaged items
+  for (const id of itemIds) {
+    const it = vb.vagabondItems.find((x) => x.id === id);
+    if (!it || it.damaged) throw new Error('Only your own undamaged items can be damaged (9.2.7).');
+    it.damaged = true;
+    damaged += 1;
+  }
   const undamaged = vb.vagabondItems
     .filter((it) => !it.damaged)
     .sort((a, b) => Number(b.exhausted) - Number(a.exhausted));
@@ -1409,7 +1961,11 @@ export function gainItemForFaction(
       damaged: false,
       origin: 'crafted',
     });
-    if (scoreCraftVp > 0) scoreVp(state, faction, scoreCraftVp, `crafted ${item}`);
+    if (scoreCraftVp > 0) {
+      // Crafting path: listed points + extra crafting points, then "whenever a player crafts an item" triggers.
+      scoreVp(state, faction, scoreCraftVp + craftedItemExtraVp(state, faction), `crafted ${item}`);
+      triggerItemCraftedEffects(state, faction);
+    }
     return;
   }
 
@@ -1419,7 +1975,11 @@ export function gainItemForFaction(
       type: item,
       faceUp: true,
     });
-    if (scoreCraftVp > 0) scoreVp(state, faction, scoreCraftVp, `crafted ${item}`);
+    if (scoreCraftVp > 0) {
+      // Crafting path: listed points + extra crafting points, then "whenever a player crafts an item" triggers.
+      scoreVp(state, faction, scoreCraftVp + craftedItemExtraVp(state, faction), `crafted ${item}`);
+      triggerItemCraftedEffects(state, faction);
+    }
     return;
   }
 
@@ -1427,11 +1987,43 @@ export function gainItemForFaction(
     // 14.2.4.I Gaining Items into Hoard
     const isCommand = item === 'boot' || item === 'bag' || item === 'coins';
     const track = isCommand ? p.hoardCommand : p.hoardProwess;
-    if (track.length < 4 && !track.includes(item)) {
+    if (track.length < 4) {
+      // Duplicate item types are allowed: the item takes the leftmost empty space of its track.
+      const beforeCommand = getHundredsCommand(p);
+      const beforeProwess = getHundredsProwess(p);
       track.push(item);
+      // 14.5 Command/Prowess are read live: an item gained mid-Daylight adds actions at once.
+      if (state.turnPhase === 'daylight' && state.factions[state.activePlayerIndex] === 'hundreds') {
+        p.commandRemaining = Math.max(0, p.commandRemaining + getHundredsCommand(p) - beforeCommand);
+        p.advanceRemaining = Math.max(0, p.advanceRemaining + getHundredsProwess(p) - beforeProwess);
+      }
     } else {
-      // If track cannot hold it, remove permanently and score 1 VP
+      // Track full: permanently remove the gained item OR any item on that track, and score 1 VP.
       scoreVp(state, 'hundreds', 1, 'Hoard overflow');
+      const others = [...new Set(track)].filter((x) => x !== item);
+      if (p.seatKind === 'human' && others.length > 0) {
+        state.pendingPrompts.push({
+          id: `hoard_overflow_${item}_${state.log.length}`,
+          kind: 'hundredsHoardOverflow',
+          faction: 'hundreds',
+          module: 'hundreds',
+          promptText: `Hoard ${isCommand ? 'Command' : 'Prowess'} track is full: remove the gained ${item} or an item on that track permanently (14.2.4.I).`,
+          options: [
+            { key: 'gained', label: `Remove the gained ${item}` },
+            ...others.map((x) => ({ key: x, label: `Remove a ${x} (keep the ${item})` })),
+          ],
+          defaultChoice: 'gained',
+          data: { item },
+        });
+      }
+    }
+    // 14.2.3 Contempt for Trade: when called as a craft (scoreCraftVp > 0) the Hundreds score no listed
+    // points but still score extra crafting points (Master Engravers, Legendary Forge) and trigger
+    // Murine Brokers. (The engine's craft path, engine.ts `resolveItemCraft`, passes 0 and does this itself.)
+    if (scoreCraftVp > 0) {
+      const extra = craftedItemExtraVp(state, faction);
+      if (extra > 0) scoreVp(state, faction, extra, `crafted ${item} (extra crafting points)`);
+      triggerItemCraftedEffects(state, faction);
     }
     return;
   }
@@ -1446,32 +2038,48 @@ export function gainItemForFaction(
     vp = 1;
   }
 
-  // Master Engravers (+1 VP when crafting an item)
-  if (scoreCraftVp > 0 && p.playArea.includes('ep_master_engravers')) {
-    vp += 1;
-  }
-
-  // Legendary Forge landmark (+1 VP when crafting an item)
-  if (
-    scoreCraftVp > 0 &&
-    state.legendaryForgeClearingId &&
-    hasFactionPieceInClearing(state, faction, state.legendaryForgeClearingId)
-  ) {
-    vp += 1;
-  }
+  // Extra crafting points (Master Engravers, Legendary Forge) — only on the crafting path (scoreCraftVp > 0).
+  if (scoreCraftVp > 0) vp += craftedItemExtraVp(state, faction);
 
   if (vp > 0) {
     scoreVp(state, faction, vp, `crafted ${item}`);
   }
 
-  // Murine Brokers: any other player with ep_murine_brokers draws 1 card
-  if (scoreCraftVp > 0) {
-    for (const other of state.factions) {
-      if (other !== faction && state.players[other]?.playArea.includes('ep_murine_brokers')) {
-        drawCards(state, other, 1);
-        addLog(state, other, `Murine Brokers: ${FACTIONS[other].shortName} drew 1 card.`);
-      }
+  if (scoreCraftVp > 0) triggerItemCraftedEffects(state, faction);
+}
+
+/**
+ * Extra crafting points scored whenever `faction` crafts an item, on top of (or instead of) the
+ * listed points: Master Engravers (+1) and the Legendary Forge (+1). These still apply under
+ * Disdain for Trade (7.2.3), Contempt for Trade (14.2.3) and Filch (18.5.1.III).
+ * The engine's crafting path (engine.ts `resolveItemCraft`) uses this for every faction.
+ */
+export function craftedItemExtraVp(state: GameState, faction: FactionId): number {
+  const p = state.players[faction];
+  if (!p) return 0;
+  let extra = 0;
+  if (p.playArea.includes('ep_master_engravers')) extra += 1;
+  if (state.legendaryForgeClearingId && hasFactionPieceInClearing(state, faction, state.legendaryForgeClearingId)) {
+    extra += 1;
+  }
+  return extra;
+}
+
+/**
+ * "Whenever a player crafts an item" triggers for other players: Murine Brokers (draw 1 card).
+ * (Hireling effects such as Mole Artisans belong here too.)
+ */
+export function triggerItemCraftedEffects(state: GameState, faction: FactionId): void {
+  for (const other of state.factions) {
+    if (other !== faction && state.players[other]?.playArea.includes('ep_murine_brokers')) {
+      drawCards(state, other, 1);
+      addLog(state, other, `Murine Brokers: ${FACTIONS[other].shortName} drew 1 card.`);
     }
+  }
+  // Mole Artisans (demoted Sunward Expedition hireling): "Controller: Whenever you craft an item, draw 1 card."
+  if (controlsHireling(state, faction, 'sunwardExpedition', 'demoted')) {
+    drawCards(state, faction, 1);
+    addLog(state, faction, `Mole Artisans: ${FACTIONS[faction].shortName} drew 1 card for crafting an item.`);
   }
 }
 
@@ -1517,15 +2125,29 @@ export function triggerEyrieTurmoil(state: GameState): void {
     return;
   }
 
-  // 7.7.3 Step 3: Depose
+  // 7.7.3 Step 3: Depose — flip the current leader face down and set it aside; the Eyrie then
+  // chooses a new leader from those face up (prompt answered in the Eyrie module, which also
+  // tucks the Loyal Viziers and takes 7.7.4 Rest).
+  const deposed = p.eyrieLeader;
+  p.eyrieLeader = null;
+  // 7.7.3.I A New Clutch: if none are face up, flip them all face up (including the one just deposed).
   if (p.availableLeaders.length === 0) {
-    p.availableLeaders = ['builder', 'charismatic', 'commander', 'despot'].filter((l) => l !== p.eyrieLeader) as typeof p.availableLeaders;
+    p.availableLeaders = ['builder', 'charismatic', 'commander', 'despot'];
+    addLog(state, 'eyrie', 'A New Clutch: all Eyrie leaders were flipped face up.');
   }
-  const nextLeader = p.availableLeaders.shift() ?? 'commander';
-  p.eyrieLeader = nextLeader;
-  const vizCols = EYRIE_LEADERS[nextLeader].viziers;
-  p.decree[vizCols[0]].push('vizier_1');
-  p.decree[vizCols[1]].push('vizier_2');
+  const preference = ['commander', 'despot', 'builder', 'charismatic'] as const;
+  state.pendingPrompts.push({
+    id: `eyrie_depose_${state.log.length}`,
+    kind: 'eyrieDepose',
+    faction: 'eyrie',
+    module: 'eyrie',
+    promptText: `Turmoil! ${deposed ? `${EYRIE_LEADERS[deposed].name} was deposed. ` : ''}Choose a new Eyrie leader (7.7.3).`,
+    options: p.availableLeaders.map((l) => ({
+      key: l,
+      label: `${EYRIE_LEADERS[l].name} — ${EYRIE_LEADERS[l].description}`,
+    })),
+    defaultChoice: preference.find((l) => p.availableLeaders.includes(l)),
+  });
 
-  addLog(state, 'eyrie', `Eyrie Dynasties fell into TURMOIL! Appointed new leader: ${EYRIE_LEADERS[nextLeader].name}.`);
+  addLog(state, 'eyrie', `Eyrie Dynasties fell into TURMOIL!${deposed ? ` ${EYRIE_LEADERS[deposed].name} was deposed.` : ''}`);
 }

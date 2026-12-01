@@ -6,9 +6,11 @@ import { useGameStore } from '@/store/gameStore';
 import { useNetworkStore } from '@/store/networkStore';
 import { ActionPanel } from './ActionPanel';
 import { FactionBoardsPanel } from './FactionBoardsPanel';
+import { HirelingsSummary } from './HirelingsSummary';
 import { MatchCharts } from './MatchCharts';
 import { FactionEmblem, ItemIcon, SuitIcon } from './svgArt';
 import { WoodlandBoard } from './WoodlandBoard';
+import { useFxPrefs } from './art/fxPrefs';
 
 export const GameScreen: React.FC = () => {
   const game = useGameStore((s) => s.game);
@@ -29,6 +31,8 @@ export const GameScreen: React.FC = () => {
   const connection = useNetworkStore((s) => s.connection);
   const roomCode = useNetworkStore((s) => s.roomCode);
   const leaveRoom = useNetworkStore((s) => s.leaveRoom);
+  const fxEnabled = useFxPrefs((s) => s.enabled);
+  const toggleFx = useFxPrefs((s) => s.toggle);
 
   if (!game) return null;
 
@@ -36,7 +40,7 @@ export const GameScreen: React.FC = () => {
   const currentViewing = viewingFaction && game.players[viewingFaction] ? viewingFaction : activeFaction;
 
   return (
-    <div className="game-screen">
+    <div className={`game-screen${fxEnabled ? '' : ' fx-off'}`}>
       {/* Top Bar */}
       <header className="game-topbar">
         <div className="topbar-left">
@@ -91,6 +95,14 @@ export const GameScreen: React.FC = () => {
               ↶ Undo ({undoStack.length})
             </button>
           )}
+          <button
+            className={`btn btn-xs btn-fx${fxEnabled ? ' is-on' : ''}`}
+            onClick={toggleFx}
+            aria-pressed={fxEnabled}
+            title="Toggle board animations and ambient effects"
+          >
+            ✦ FX {fxEnabled ? 'On' : 'Off'}
+          </button>
           <button className="btn btn-xs" onClick={() => setShowRulesModal(true)}>
             ? Rules
           </button>
@@ -121,7 +133,10 @@ export const GameScreen: React.FC = () => {
           <div>
             <h2>{ game.winReason ?? `${FACTIONS[game.winner].name} Wins the Woodland!` }</h2>
             {game.coWinner && (
-              <p>Shared Coalition Victory with {FACTIONS[game.coWinner].name}!</p>
+              <p>
+                Shared Coalition Victory with{' '}
+                {(game.coWinners?.length ? game.coWinners : [game.coWinner]).map((f) => FACTIONS[f].name).join(' and ')}!
+              </p>
             )}
           </div>
         </div>
@@ -133,7 +148,7 @@ export const GameScreen: React.FC = () => {
           <WoodlandBoard
             game={game}
             selectedClearingId={selectedClearingId}
-            onSelectClearing={(cid) => setSelectedClearingId(cid)}
+            onSelectClearing={setSelectedClearingId}
           />
           <ActionPanel
             game={game}
@@ -149,20 +164,8 @@ export const GameScreen: React.FC = () => {
             onSelectFaction={(f) => setViewingFaction(f)}
           />
 
-          {/* Hirelings Panel if enabled */}
-          {game.hirelings.length > 0 && (
-            <div className="hirelings-panel">
-              <h4>Active Hirelings</h4>
-              {game.hirelings.map((h) => (
-                <div key={h.id} className="hireling-row">
-                  <strong>{h.name}</strong> ({h.demoted ? 'Demoted' : 'Promoted'}) —{' '}
-                  {h.controller
-                    ? `Controlled by ${FACTIONS[h.controller].shortName} (${h.controlMarkers} markers)`
-                    : 'Uncontrolled (4 / 8 / 12 VP)'}
-                </div>
-              ))}
-            </div>
-          )}
+          {/* Hirelings Panel if enabled (Appendix H) */}
+          <HirelingsSummary game={game} />
 
           <MatchCharts game={game} />
 

@@ -34,10 +34,16 @@ npm run deploy:rules # merge + deploy database.rules.json into shared Firebase R
   - `maps.ts` — All 6 maps (`autumn`, `winter`, `lake`, `mountain`, `marsh`, `gorge`)
   - `cards.ts` — Faction metadata, Standard (54), Exiles & Partisans (54), and Frog (14) decks, Quests, Leaders, Characters, Captains, Ministers, Moods, Landmarks, Hirelings
   - `rules.ts` — Rule calculation, suit matching, adjacency, movement/placement legality, connected wood, card draw/discard, VP & Dominance checks
-  - `combat.ts` — Battle resolution (Ambush, Foil Ambush, Dice Roll, Extra/Ignored Hits, Defenseless, Deal Hits)
-  - `bots.ts` — Clockwork Expansion automated bots (Law of Rootbotics)
-  - `engine.ts` — `createGame`, `applyAction`, `canCraftCard`, `waitingForFaction`
-  - `ai.ts` — Deterministic heuristic AI (`chooseAction`) for all 13 factions
+  - `combat.ts` — Battle as a resumable step machine (Law 4.3): ambush/foil, before/after-roll effects, dice, extra/ignored hits, defenseless, hit allocation chosen by the side taking hits. Human decisions pause the battle with a `battleChoice` prompt; `startBattle(..., { continuation })` + `FactionModule.afterBattle` resume compound actions
+  - `engine.ts` — generic engine: `createGame`, `startTurnPhase`/`handleEndPhase`, `applyAction` (generic actions only), crafting (`craftCardFromHand`, `canCraftCard`), dominance, prompts, `moveWarriors` (every warrior move: Ferry, Outrage, hireling tolls), phase-window policy (`advancePhaseUnlessOptional`, `hasOptionalWindowActions`), `waitingForFaction`
+  - `factions/<id>.ts` — one `FactionModule` per faction (`vagabond.ts` serves both Vagabonds): its actions plus hooks (`setup`, `birdsong`/`daylight`/`evening`, `endBirdsong`/`endDaylight`/`endEvening`, `payForMove`/`payForBattle` — a faction without these cannot use the generic move/battle —, `answerPrompt`, `afterBattle`). Actions are routed by action-type prefix (`factions/index.ts`), so e.g. `corvidExposure` reaches the Corvid module even when an enemy sends it
+  - `cardEffects.ts` — crafted persistent / immediate card effects and their timing windows
+  - `setup.ts`, `factionSetups.ts` — setup sequence (standard and Advanced Setup draft) with a prompt for every player choice (`interactiveSetup`; otherwise defaults are applied)
+  - `landmarks.ts`, `hirelings.ts`, `hirelingPieces.ts` — landmarks and hirelings (Appendix H/L)
+  - `bots.ts` + `bots/<bot>.ts` — Clockwork bots (Law of Rootbotics) as resumable step queues
+  - `ai.ts` + `ai/<id>.ts` — deterministic heuristic AI (`chooseAction`); answers prompts with `prompt.defaultChoice`
+  - `selfplay.ts` — all-AI self-play harness with invariant checks (no exceptions/stalls, warrior conservation); used by `selfplay.test.ts` and `tests/*.test.ts`
 - `src/net/` — Firebase Realtime Database room transport (`DB_ROOT = 'root'`) + in-memory `fakeTransport.ts` for tests
 - `src/store/` — Zustand `gameStore`, `networkStore`, and `actionSync`
-- `src/ui/` — React UI + custom inline SVG artwork (`svgArt.tsx`, `WoodlandBoard.tsx`, `ActionPanel.tsx`, `FactionBoardsPanel.tsx`, `RulesModal.tsx`, `MatchCharts.tsx`, `MenuScreen.tsx`, `LobbyScreen.tsx`, `GameScreen.tsx`)
+- `src/ui/` — React UI: `GameScreen.tsx`, `WoodlandBoard.tsx` (layered board: static terrain, water shimmer, interactive pieces, transient FX, ambient particles), `ActionPanel.tsx` (prompts, hand, shared Move/Battle bar) rendering `actions/<Faction>Actions.tsx` and `actions/CrossFactionActions.tsx` (Exposure, Entreat, Negotiate, Riverfolk services, hirelings, landmarks), `CoreCardsPanel.tsx`, `FactionBoardsPanel.tsx`, `MenuScreen.tsx`, `LobbyScreen.tsx`, `RulesModal.tsx`, `MatchCharts.tsx`
+  - `art/` — procedural SVG art (`ArtDefs.tsx` shared gradients mounted once in `App`, `pieces.tsx` faction crests/warriors/buildings/tokens/items, `MapTerrain.tsx`, `BoardFx.tsx`, `MenuHeroArt.tsx`, `fxPrefs.ts` FX toggle); `src/theme.css` holds the theme and all animations (transform/opacity only; disabled by `.fx-off` and `prefers-reduced-motion`)

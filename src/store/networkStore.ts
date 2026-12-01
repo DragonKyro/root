@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { FACTIONS } from '@/game/cards';
 import { createGame } from '@/game/engine';
-import type { Action, CreateGameOptions, FactionId, SeatKind } from '@/game/types';
+import type { Action, BotDifficulty, CreateGameOptions, FactionId, SeatKind } from '@/game/types';
+import { isClockworkBotFaction } from '@/game/bots/meta';
 import {
   type ChatMessage,
   type ConnectionState,
@@ -86,6 +87,8 @@ export function lobbyStartProblem(lobby: LobbyState): string | null {
   ) {
     return 'Law 18.2.1: Knaves of the Deepwood cannot be played in the same game as the Vagabond.';
   }
+  const noBot = lobby.seats.find((s) => s.seatKind === 'bot' && !isClockworkBotFaction(s.faction));
+  if (noBot) return `${FACTIONS[noBot.faction].name} has no Clockwork bot; seat it as a human or AI.`;
   return null;
 }
 
@@ -131,6 +134,8 @@ interface NetStore {
   hostRemoveSeat: (index: number) => void;
   setSeatFaction: (index: number, faction: FactionId) => void;
   setSeatKind: (index: number, kind: SeatKind) => void;
+  /** Clockwork bot difficulty for a bot seat (Law of Rootbotics 3.3.1). */
+  setSeatBotDifficulty: (index: number, difficulty: BotDifficulty) => void;
   hostUpdateSettings: (partial: Partial<LobbySettings>) => void;
   hostStartGame: () => Promise<void>;
 
@@ -506,6 +511,14 @@ export const useNetworkStore = create<NetStore>((set, get) => {
       });
     },
 
+    setSeatBotDifficulty: (index, botDifficulty) => {
+      if (get().role !== 'host') return;
+      void editLobby((l) => {
+        if (l.started || !l.seats[index]) return null;
+        return { ...l, seats: l.seats.map((s, i) => (i === index ? { ...s, botDifficulty } : s)) };
+      });
+    },
+
     hostUpdateSettings: (partial) => {
       if (get().role !== 'host') return;
       void editLobby((l) => (l.started ? null : { ...l, settings: { ...l.settings, ...partial } }));
@@ -527,6 +540,11 @@ export const useNetworkStore = create<NetStore>((set, get) => {
         setupMode: final.settings.setupMode,
         useLandmarks: final.settings.useLandmarks,
         useHirelings: final.settings.useHirelings,
+        landmarkCount: 1,
+        // Players make their own setup choices (5.1.7 / A.8.3); seating and first player are random (5.1.1).
+        // Every client rebuilds the same game from the seed, so this stays deterministic.
+        interactiveSetup: true,
+        randomSeating: true,
         seats: final.seats.map((s) => ({
           faction: s.faction,
           name: s.name,
@@ -567,7 +585,8 @@ export const useNetworkStore = create<NetStore>((set, get) => {
     uuidForFaction: (faction) => {
       const g = useGameStore.getState().game;
       if (!g) return null;
-      const idx = g.factions.indexOf(faction);
+      // Seats keep their lobby index even when seating is randomised or Advanced Setup re-keys factions.
+      const idx = g.players[faction]?.seatIndex ?? -1;
       return idx >= 0 ? seatToUuid[idx] ?? null : null;
     },
   };

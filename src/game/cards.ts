@@ -230,6 +230,13 @@ export const HUNDREDS_OPPRESS_VP = [0, 1, 1, 2, 2, 3, 4] as const; // index = mi
 
 export const COUNCIL_OVERSEE_VP = [0, 1, 2, 2, 3, 4, 4] as const; // index = Governing assemblies with enemy buildings/tokens
 
+/**
+ * 17.6.2 Inspire: card draw icons showing on the Assemblies track, index = assemblies taken off the
+ * track (6 - assembliesInSupply). UNVERIFIED: the faction board is not in docs/; this assumes icons
+ * under the 3rd and 5th spaces (like the Marquise recruiter track). Fix here if the board differs.
+ */
+export const COUNCIL_INSPIRE_DRAW_ICONS = [0, 0, 0, 1, 1, 2, 2] as const;
+
 export const EYRIE_LEADERS: Record<
   EyrieLeaderId,
   { id: EyrieLeaderId; name: string; viziers: [DecreeColumn, DecreeColumn]; description: string }
@@ -485,8 +492,8 @@ export const STANDARD_DECK_CARDS: CardDef[] = [
   { id: 'std_brutal_1', name: 'Brutal Tactics', deck: 'standard', suit: 'bird', kind: 'persistent', craftCost: ['fox', 'fox'], effectId: 'brutal_tactics', text: 'In battle as attacker, may deal an extra hit, but defender scores 1 VP.' },
   { id: 'std_brutal_2', name: 'Brutal Tactics', deck: 'standard', suit: 'fox', kind: 'persistent', craftCost: ['fox', 'fox'], effectId: 'brutal_tactics', text: 'In battle as attacker, may deal an extra hit, but defender scores 1 VP.' },
   { id: 'std_royal_claim', name: 'Royal Claim', deck: 'standard', suit: 'bird', kind: 'persistent', craftCost: ['any', 'any', 'any', 'any'], effectId: 'royal_claim', text: 'In Birdsong, may discard this to score 1 VP per clearing you rule.' },
-  { id: 'std_stand_deliver_1', name: 'Stand and Deliver!', deck: 'standard', suit: 'fox', kind: 'persistent', craftCost: ['mouse', 'mouse', 'mouse'], effectId: 'stand_deliver', text: 'In Daylight, may take a random card from another player; that player scores 1 VP.' },
-  { id: 'std_stand_deliver_2', name: 'Stand and Deliver!', deck: 'standard', suit: 'mouse', kind: 'persistent', craftCost: ['mouse', 'mouse', 'mouse'], effectId: 'stand_deliver', text: 'In Daylight, may take a random card from another player; that player scores 1 VP.' },
+  { id: 'std_stand_deliver_1', name: 'Stand and Deliver!', deck: 'standard', suit: 'fox', kind: 'persistent', craftCost: ['mouse', 'mouse', 'mouse'], effectId: 'stand_deliver', text: 'In Birdsong, may take a random card from another player; that player scores 1 VP.' },
+  { id: 'std_stand_deliver_2', name: 'Stand and Deliver!', deck: 'standard', suit: 'mouse', kind: 'persistent', craftCost: ['mouse', 'mouse', 'mouse'], effectId: 'stand_deliver', text: 'In Birdsong, may take a random card from another player; that player scores 1 VP.' },
   { id: 'std_tax_collector_1', name: 'Tax Collector', deck: 'standard', suit: 'fox', kind: 'persistent', craftCost: ['fox', 'rabbit', 'mouse'], effectId: 'tax_collector', text: 'Once in Daylight, may remove 1 of your warriors from the map to draw 1 card.' },
   { id: 'std_tax_collector_2', name: 'Tax Collector', deck: 'standard', suit: 'rabbit', kind: 'persistent', craftCost: ['fox', 'rabbit', 'mouse'], effectId: 'tax_collector', text: 'Once in Daylight, may remove 1 of your warriors from the map to draw 1 card.' },
   { id: 'std_tax_collector_3', name: 'Tax Collector', deck: 'standard', suit: 'mouse', kind: 'persistent', craftCost: ['fox', 'rabbit', 'mouse'], effectId: 'tax_collector', text: 'Once in Daylight, may remove 1 of your warriors from the map to draw 1 card.' },
@@ -546,7 +553,7 @@ export const EXILES_DECK_CARDS: CardDef[] = [
   { id: 'ep_soup_kitchens', name: 'Soup Kitchens', deck: 'exiles', suit: 'bird', kind: 'persistent', craftCost: ['fox', 'rabbit', 'mouse'], effectId: 'soup_kitchens', text: 'Your tokens now count toward rule, and each of your tokens counts twice.' },
   { id: 'ep_boat_builders', name: 'Boat Builders', deck: 'exiles', suit: 'bird', kind: 'persistent', craftCost: ['any', 'any'], effectId: 'boat_builders', text: 'You treat rivers as paths.' },
   { id: 'ep_corvid_planners', name: 'Corvid Planners', deck: 'exiles', suit: 'bird', kind: 'persistent', craftCost: ['any', 'any'], effectId: 'corvid_planners', text: 'While moving, you ignore rule.' },
-  { id: 'ep_eyrie_emigre', name: 'Eyrie Emigre', deck: 'exiles', suit: 'bird', kind: 'persistent', craftCost: ['fox', 'fox'], effectId: 'eyrie_emigre', text: 'At end of Birdsong, you may take a move and then initiate a battle in the destination clearing.' },
+  { id: 'ep_eyrie_emigre', name: 'Eyrie Emigre', deck: 'exiles', suit: 'bird', kind: 'persistent', craftCost: ['fox', 'fox'], effectId: 'eyrie_emigre', text: 'At end of Birdsong, you may take a move, then you must initiate a battle in the destination clearing. If you cannot, discard this card.' },
   { id: 'ep_fox_partisans', name: 'Fox Partisans', deck: 'exiles', suit: 'fox', kind: 'persistent', craftCost: ['fox'], effectId: 'fox_partisans', text: 'In battle in a fox clearing, may deal 1 extra hit and discard all non-fox cards.' },
   { id: 'ep_rabbit_partisans', name: 'Rabbit Partisans', deck: 'exiles', suit: 'rabbit', kind: 'persistent', craftCost: ['rabbit'], effectId: 'rabbit_partisans', text: 'In battle in a rabbit clearing, may deal 1 extra hit and discard all non-rabbit cards.' },
   { id: 'ep_mouse_partisans', name: 'Mouse Partisans', deck: 'exiles', suit: 'mouse', kind: 'persistent', craftCost: ['mouse'], effectId: 'mouse_partisans', text: 'In battle in a mouse clearing, may deal 1 extra hit and discard all non-mouse cards.' },
@@ -603,6 +610,16 @@ export const LANDMARK_DEFS: Record<LandmarkId, { id: LandmarkId; name: string; d
   mousehold: { id: 'mousehold', name: 'Mousehold', description: 'Adds the Mouse suit to its clearing. In battle, whenever your warriors are removed from another Mouse clearing, you may place them at Mousehold.' },
 };
 
+/** Timing of a hireling side's action (H.2.2-H.2.4); 'ability' = passive only. */
+export type HirelingTiming = 'birdsong' | 'daylight' | 'ability';
+
+/**
+ * Hireling cards (Appendix H). Texts below are the rules this engine implements (src/game/hirelings.ts).
+ * Piece counts follow Law C.4.3 / C.12.3; promoted sides own the pieces, demoted sides have none
+ * (Marauder guide p.12). Setup lines, when-hired actions and exact action wording are not in the Law
+ * PDFs; apart from Spring Uprising's when-hired action and Bluebird Nobles (quoted in the Marauder
+ * guide) they are this implementation's reading of the printed cards.
+ */
 export const HIRELING_DEFS: Record<
   HirelingId,
   {
@@ -612,6 +629,14 @@ export const HIRELING_DEFS: Record<
     associatedFaction?: FactionId;
     promotedText: string;
     demotedText: string;
+    promotedTiming: HirelingTiming;
+    demotedTiming: HirelingTiming;
+    /** A.6.3 setup line of the promoted side (absent = no setup). */
+    setupText?: string;
+    /** H.2.1 when-hired action of the promoted side. */
+    whenHiredText?: string;
+    /** Promoted-side pieces. pawnStrength = warriors the pawn counts as for rolled hits. */
+    pieces: { warriors?: number; warriorName?: string; pawn?: string; pawnStrength?: number; buildings?: number; buildingName?: string; tokens?: number; tokenName?: string };
   }
 > = {
   forestPatrol: {
@@ -619,100 +644,146 @@ export const HIRELING_DEFS: Record<
     promotedName: 'Forest Patrol',
     demotedName: 'Feline Physicians',
     associatedFaction: 'marquise',
-    promotedText: 'Once in Daylight: Move Patrol warriors then battle with them.',
-    demotedText: 'Controller: When your warriors are removed in battle, may spend a matching card to place them in a clearing you rule.',
+    promotedText: 'Once in Daylight: Move Patrol warriors from one clearing, then you may battle with the Patrol warriors in their clearing.',
+    demotedText: 'Controller: Whenever any number of your warriors are removed in battle, you may spend a card matching their clearing to place them in a clearing you rule.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'ability',
+    setupText: 'Place 1 Patrol warrior in each corner clearing.',
+    pieces: { warriors: 12, warriorName: 'Patrol' },
   },
   lastDynasty: {
     id: 'lastDynasty',
     promotedName: 'Last Dynasty',
     demotedName: 'Bluebird Nobles',
     associatedFaction: 'eyrie',
-    promotedText: 'Once in Daylight: Place 2 Dynasty warriors at them, move them, and battle.',
+    promotedText: 'Once in Daylight: Place up to 2 Dynasty warriors in a clearing with Dynasty warriors (any clearing if none are on the map), then you may move Dynasty warriors from there and battle with them in their clearing.',
     demotedText: 'Controller: You rule clearings when tied for presence.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'ability',
+    setupText: 'Place 2 Dynasty warriors in a random corner clearing.',
+    pieces: { warriors: 5, warriorName: 'Dynasty' },
   },
   springUprising: {
     id: 'springUprising',
     promotedName: 'Spring Uprising',
     demotedName: 'Rabbit Scouts',
     associatedFaction: 'alliance',
-    promotedText: 'Start of Birdsong: Roll uprising die to place an Uprising warrior and remove 1 enemy piece there.',
-    demotedText: 'Controller: As defender in battle, deal +1 hit on ties.',
+    promotedText: 'Start of Birdsong: You may roll the uprising die to place an Uprising warrior in a matching clearing, then remove 1 enemy piece there.',
+    demotedText: 'Controller: As defender in battle, deal +1 extra hit when both dice show the same number.',
+    promotedTiming: 'birdsong',
+    demotedTiming: 'ability',
+    whenHiredText: 'If no Uprising warriors are on the map, roll the uprising die and place an Uprising warrior in a matching clearing.',
+    pieces: { warriors: 4, warriorName: 'Uprising' },
   },
   theExile: {
     id: 'theExile',
     promotedName: 'The Exile',
     demotedName: 'The Brigand',
     associatedFaction: 'vagabond',
-    promotedText: 'Once in Daylight: Exhaust crafted items to move the Exile or remove enemy warriors.',
-    demotedText: 'Once in Daylight: Exhaust 1 crafted item to draw 1 card.',
+    promotedText: 'Once in Daylight: Exhaust any number of your crafted items. For each, move the Exile to an adjacent clearing (ignoring rule) or remove 1 enemy warrior in its clearing.',
+    demotedText: 'Once in Daylight: Exhaust 1 of your crafted items to draw 1 card.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'daylight',
+    setupText: 'Place the Exile in a random clearing with a ruin.',
+    pieces: { pawn: 'Exile', pawnStrength: 0 },
   },
   riverfolkFlotilla: {
     id: 'riverfolkFlotilla',
     promotedName: 'Riverfolk Flotilla',
     demotedName: 'Otter Divers',
     associatedFaction: 'riverfolk',
-    promotedText: 'Start of Birdsong: Move Flotilla along the river and battle.',
+    promotedText: 'Start of Birdsong: You may move the Flotilla along a river to an adjacent clearing, then you may battle with it (it counts as 2 warriors for rolled hits and is never removed).',
     demotedText: 'Controller: You treat rivers as paths.',
+    promotedTiming: 'birdsong',
+    demotedTiming: 'ability',
+    setupText: 'Place the Flotilla in a random river clearing.',
+    pieces: { pawn: 'Flotilla', pawnStrength: 2 },
   },
   warmSunProphets: {
     id: 'warmSunProphets',
     promotedName: 'Warm Sun Prophets',
     demotedName: 'Lizard Envoys',
     associatedFaction: 'lizard',
-    promotedText: 'Once in Daylight: Place a Prophet warrior and force an enemy there to battle.',
+    promotedText: 'Once in Daylight: Place a Prophet warrior in any clearing, then force an enemy player with warriors there to battle another player there (that player scores as normal).',
     demotedText: 'Once in Daylight: Reveal a card to place 1 of your warriors in a matching clearing.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'daylight',
+    pieces: { warriors: 4, warriorName: 'Prophet' },
   },
   highwayBandits: {
     id: 'highwayBandits',
     promotedName: 'Highway Bandits',
     demotedName: 'Bandit Gangs',
-    promotedText: 'Once in Daylight: Place a Bandit on a path; enemies moving across it lose 1 warrior.',
-    demotedText: 'Once in Daylight: Move and battle with your warriors in a clearing on the map edge.',
+    promotedText: 'Once in Daylight: Place a Bandit warrior on a path without one (never a river). Whenever an enemy of the Bandits moves warriors along a path with a Bandit, they remove 1 of those warriors.',
+    demotedText: 'Once in Daylight: Move your warriors from a clearing on the map edge, then you may battle with your warriors in a clearing on the map edge.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'daylight',
+    pieces: { warriors: 4, warriorName: 'Bandit' },
   },
   sunwardExpedition: {
     id: 'sunwardExpedition',
     promotedName: 'Sunward Expedition',
     demotedName: 'Mole Artisans',
     associatedFaction: 'duchy',
-    promotedText: 'Once in Daylight: Place 2 Expedition warriors and Foothold at a clearing.',
+    promotedText: 'Once in Daylight: Place up to 2 Expedition warriors and a Foothold (if none there) in a clearing with or adjacent to an Expedition piece (any clearing if none are on the map).',
     demotedText: 'Controller: Whenever you craft an item, draw 1 card.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'ability',
+    pieces: { warriors: 8, warriorName: 'Expedition', tokens: 3, tokenName: 'Foothold' },
   },
   corvidSpies: {
     id: 'corvidSpies',
     promotedName: 'Corvid Spies',
     demotedName: 'Raven Sentries',
     associatedFaction: 'corvid',
-    promotedText: 'Once in Daylight: Place 1 Spy warrior in any clearing and move 1 Spy warrior.',
+    promotedText: 'Once in Daylight: Place 1 Spy warrior in any clearing, then you may move 1 Spy warrior to an adjacent clearing (Spies ignore rule when moving).',
     demotedText: 'Controller: Your warriors are Nimble when moving from clearings with 1 warrior.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'ability',
+    pieces: { warriors: 6, warriorName: 'Spy' },
   },
   furiousProtector: {
     id: 'furiousProtector',
     promotedName: 'Furious Protector',
     demotedName: 'Stoic Protector',
-    promotedText: 'Start of Birdsong: Move the Protector to a clearing; enemies cannot battle your pieces there.',
+    promotedText: "Start of Birdsong: You may move the Protector to any clearing. Enemies cannot battle your faction pieces in the Protector's clearing.",
     demotedText: 'Controller: Ignore the first hit you take when defending in battle.',
+    promotedTiming: 'birdsong',
+    demotedTiming: 'ability',
+    setupText: 'Place the Protector in a random clearing.',
+    pieces: { pawn: 'Protector', pawnStrength: 0 },
   },
   flameBearers: {
     id: 'flameBearers',
     promotedName: 'Flame Bearers',
     demotedName: 'Rat Smugglers',
     associatedFaction: 'hundreds',
-    promotedText: 'Once in Daylight: Move Flame Bearers and remove 1 enemy building or token.',
-    demotedText: 'Once in Daylight: Exhaust 1 crafted item to take a move or battle.',
+    promotedText: 'Once in Daylight: Move Bearer warriors from one clearing, then remove 1 enemy building or token in their clearing.',
+    demotedText: 'Once in Daylight: Exhaust 1 of your crafted items to take a move or a battle with your faction.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'daylight',
+    setupText: 'Place 2 Bearer warriors in a random non-corner clearing on the map edge.',
+    pieces: { warriors: 6, warriorName: 'Bearer' },
   },
   vaultKeepers: {
     id: 'vaultKeepers',
     promotedName: 'Vault Keepers',
     demotedName: 'Badger Bodyguards',
     associatedFaction: 'keepers',
-    promotedText: 'Once in Daylight: Place a Vault building and Keeper warrior in a clearing you rule.',
+    promotedText: 'Once in Daylight: Place a Vault building (needs an open building slot) and a Keeper warrior in a clearing you rule.',
     demotedText: 'Controller: In battle at a clearing with your building, ignore the first hit you take.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'ability',
+    pieces: { warriors: 6, warriorName: 'Keeper', buildings: 6, buildingName: 'Vault' },
   },
   popularBand: {
     id: 'popularBand',
     promotedName: 'Popular Band',
     demotedName: 'Street Band',
-    promotedText: 'Once in Daylight: Place a Band warrior; enemy warriors moving out must move 1 fewer warrior.',
-    demotedText: 'Once in Daylight: Give a card to another player to draw 1 card.',
+    promotedText: 'Once in Daylight: Place a Band warrior in any clearing. Enemies of the Band moving warriors out of a clearing with Band warriors must move 1 fewer warrior.',
+    demotedText: 'Once in Daylight: Give a card from your hand to another player, then draw 1 card.',
+    promotedTiming: 'daylight',
+    demotedTiming: 'daylight',
+    pieces: { warriors: 5, warriorName: 'Band' },
   },
 };

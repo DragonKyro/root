@@ -3,6 +3,7 @@ import { roomCodeFromUrl } from '@/net';
 import { useGameStore } from '@/store/gameStore';
 import { useNetworkStore, warmUpNetwork } from '@/store/networkStore';
 import { AIDriver } from './AIDriver';
+import { ArtDefs } from './art/ArtDefs';
 import { GameScreen } from './GameScreen';
 import { LobbyScreen } from './LobbyScreen';
 import { MenuScreen } from './MenuScreen';
@@ -24,6 +25,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-root">
+      <ArtDefs />
       <AIDriver />
       {screen === 'menu' && <MenuScreen />}
       {screen === 'lobby' && <LobbyScreen />}

@@ -280,9 +280,17 @@ describe('Root Engine & Law of Root Rules', () => {
     });
     g = applyAction(g, { type: 'endPhase', faction: 'eyrie' });
     expect(g.turnPhase).toBe('daylight');
-    // Ending Daylight with unresolved Decree triggers Turmoil and appoints a new leader
+    // A resolvable Decree cannot be skipped (7.5.2)...
+    expect(() => applyAction(g, { type: 'endPhase', faction: 'eyrie' })).toThrow();
+    // ...but with no warriors the Move vizier cannot be resolved: Turmoil, then choose a new leader (7.7.3)
+    for (const c of Object.values(g.clearings)) {
+      g.players.eyrie.warriorsInSupply += c.warriors.eyrie ?? 0;
+      c.warriors.eyrie = 0;
+    }
     g = applyAction(g, { type: 'endPhase', faction: 'eyrie' });
-    expect(g.players.eyrie.eyrieLeader).not.toBe('commander');
+    expect(g.pendingPrompts[0]?.kind).toBe('eyrieDepose');
+    g = applyAction(g, { type: 'answerPrompt', faction: 'eyrie', choice: 'despot' });
+    expect(g.players.eyrie.eyrieLeader).toBe('despot');
   });
 
   it('tests Woodland Alliance Revolt, Spread Sympathy with Martial Law, Mobilize, Train, and Military Operations', () => {
@@ -315,7 +323,8 @@ describe('Root Engine & Law of Root Rules', () => {
         { faction: 'marquise', name: 'Cats', seatKind: 'human' },
       ],
     });
-    // Slip to clearing 6 (which has a Ruin on Autumn map)
+    // Slip (9.4.2: adjacent only) from a forest next to clearing 6 (which has a Ruin on Autumn map)
+    g.players.vagabond.vagabondClearingOrForest = Object.values(g.forests).find((f) => f.adjacentClearings.includes(6))!.id;
     g = applyAction(g, { type: 'vagabondSlip', faction: 'vagabond', toId: '6' });
     expect(g.turnPhase).toBe('daylight');
     const itemsBefore = g.players.vagabond.vagabondItems.length;

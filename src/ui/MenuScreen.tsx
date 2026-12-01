@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { FACTIONS, LANDMARK_DEFS, VAGABOND_CHARACTERS } from '@/game/cards';
 import { MAP_SPECS } from '@/game/maps';
+import { BOT_DIFFICULTIES, isClockworkBotFaction, VAGABOT_CHARACTERS } from '@/game/bots/meta';
+import { DEFAULT_ADSET_FACTIONS, validateSetupOptions } from '@/game/setup';
 import type {
+  BotDifficulty,
   CreateGameOptions,
   DeckId,
   FactionId,
@@ -14,6 +17,8 @@ import type {
 import { useGameStore } from '@/store/gameStore';
 import { useNetworkStore } from '@/store/networkStore';
 import { FactionEmblem } from './svgArt';
+import { AmbientLayer } from './art/BoardFx';
+import { MenuHeroArt } from './art/MenuHeroArt';
 
 const ALL_FACTIONS = Object.keys(FACTIONS) as FactionId[];
 
@@ -22,6 +27,8 @@ interface SeatDraft {
   name: string;
   seatKind: SeatKind;
   vagabondCharacter: VagabondCharacterId;
+  /** Clockwork bot difficulty (Law of Rootbotics 3.3.1). */
+  botDifficulty?: BotDifficulty;
 }
 
 export const MenuScreen: React.FC = () => {
@@ -41,6 +48,11 @@ export const MenuScreen: React.FC = () => {
   const [setupMode, setSetupMode] = useState<SetupMode>('standard');
   const [useHirelings, setUseHirelings] = useState(false);
   const [useLandmarks, setUseLandmarks] = useState<LandmarkId[]>([]);
+  const [landmarkCount, setLandmarkCount] = useState<1 | 2>(1);
+  const [interactiveSetup, setInteractiveSetup] = useState(true);
+  const [randomSeating, setRandomSeating] = useState(true);
+  const [adsetPool, setAdsetPool] = useState<FactionId[]>([...DEFAULT_ADSET_FACTIONS]);
+  const [coopBots, setCoopBots] = useState(false);
   const [seats, setSeats] = useState<SeatDraft[]>([
     { faction: 'marquise', name: 'Marquise de Cat', seatKind: 'human', vagabondCharacter: 'thief' },
     { faction: 'eyrie', name: 'Eyrie Dynasties', seatKind: 'ai', vagabondCharacter: 'thief' },
@@ -76,23 +88,43 @@ export const MenuScreen: React.FC = () => {
     setSeats(seats.filter((_, i) => i !== idx));
   };
 
+  const buildOptions = (): CreateGameOptions => ({
+    seed: Math.floor(Math.random() * 0x7fffffff),
+    mapId,
+    deckId,
+    setupMode,
+    useHirelings,
+    useLandmarks,
+    landmarkCount: Math.min(landmarkCount, Math.max(1, useLandmarks.length)) as 1 | 2,
+    // Humans make every setup choice (5.1.7 / A.8.3); seating and first player are random (5.1.1 / A.4).
+    interactiveSetup,
+    randomSeating,
+    ...(setupMode === 'adset' ? { adsetFactions: adsetPool } : {}),
+    seats: seats.map((s) => ({
+      faction: s.faction,
+      name: s.name,
+      seatKind: s.seatKind,
+      vagabondCharacter: s.vagabondCharacter,
+      botDifficulty: s.seatKind === 'bot' ? s.botDifficulty ?? 'default' : undefined,
+    })),
+    cooperativeBotMode: coopBots && seats.some((s) => s.seatKind === 'bot') ? true : undefined,
+  });
+  let setupProblem: string | null = null;
+  try {
+    validateSetupOptions(buildOptions());
+  } catch (e) {
+    setupProblem = (e as Error).message;
+  }
   const handleStartLocal = () => {
-    const options: CreateGameOptions = {
-      seed: Math.floor(Math.random() * 0x7fffffff),
-      mapId,
-      deckId,
-      setupMode,
-      useHirelings,
-      useLandmarks,
-      seats: seats.map((s) => ({
-        faction: s.faction,
-        name: s.name,
-        seatKind: s.seatKind,
-        vagabondCharacter: s.vagabondCharacter,
-      })),
-    };
-    startLocalGame(options);
+    if (!setupProblem) startLocalGame(buildOptions());
   };
+  const toggleAdset = (f: FactionId) =>
+    setAdsetPool((pool) => {
+      if (pool.includes(f)) return pool.filter((x) => x !== f);
+      // A.8.1: the pool cannot include both the Vagabond and the Knaves.
+      const isVb = (x: FactionId) => x === 'vagabond' || x === 'vagabond2';
+      return [...pool.filter((x) => (f === 'knaves' ? !isVb(x) : isVb(f) ? x !== 'knaves' : true)), f];
+    });
 
   const applyPreset = (factionsList: FactionId[], map: MapId = 'autumn', deck: DeckId = 'standard') => {
     setMapId(map);
@@ -110,6 +142,8 @@ export const MenuScreen: React.FC = () => {
   return (
     <div className="menu-screen">
       <header className="menu-hero">
+        <MenuHeroArt />
+        <AmbientLayer mapId="autumn" />
         <div className="menu-title-row">
           <div>
             <h1>ROOT</h1>
@@ -200,8 +234,20 @@ export const MenuScreen: React.FC = () => {
               />
               Include 3 Hirelings (4 / 8 / 12 VP Thresholds)
             </label>
-            {(['lostCity', 'blackMarket', 'legendaryForge', 'elderTreetop'] as LandmarkId[]).map((lm) => (
-              <label key={lm} className="checkbox-label">
+            <label className="checkbox-label" title="Humans choose corners, leaders, characters, ... themselves (Law 5.1.7)">
+              <input type="checkbox" checked={interactiveSetup} onChange={(e) => setInteractiveSetup(e.target.checked)} />
+              Players make their setup choices
+            </label>
+            <label className="checkbox-label" title="Law 5.1.1 / A.4">
+              <input type="checkbox" checked={randomSeating} onChange={(e) => setRandomSeating(e.target.checked)} />
+              Random seating &amp; first player
+            </label>
+          </div>
+
+          <div className="setup-toggles-row" title="A.5: choose the landmark cards to deal from; 1 or 2 are dealt at random and set up by the last players in turn order.">
+            <span className="muted-text">Landmarks (A.5):</span>
+            {(Object.keys(LANDMARK_DEFS) as LandmarkId[]).map((lm) => (
+              <label key={lm} className="checkbox-label" title={LANDMARK_DEFS[lm].description}>
                 <input
                   type="checkbox"
                   checked={useLandmarks.includes(lm)}
@@ -213,7 +259,32 @@ export const MenuScreen: React.FC = () => {
                 {LANDMARK_DEFS[lm].name}
               </label>
             ))}
+            {useLandmarks.length > 1 && (
+              <select value={landmarkCount} onChange={(e) => setLandmarkCount(Number(e.target.value) as 1 | 2)}>
+                <option value={1}>Deal 1 landmark</option>
+                <option value={2}>Deal 2 landmarks</option>
+              </select>
+            )}
           </div>
+
+          {setupMode === 'adset' && (
+            <div className="setup-toggles-row" title="A.8.1 draft pool: one militant card plus one card per player is dealt from these.">
+              <span className="muted-text">
+                Advanced Setup draft pool (seats' factions are placeholders; bots keep theirs):
+              </span>
+              {ALL_FACTIONS.map((f) => (
+                <button
+                  key={f}
+                  className={`btn btn-xs ${adsetPool.includes(f) ? 'btn-primary' : ''}`}
+                  title={`${FACTIONS[f].name} (${FACTIONS[f].isMilitant ? 'militant' : 'insurgent'})`}
+                  onClick={() => toggleAdset(f)}
+                >
+                  {FACTIONS[f].shortName}
+                  {FACTIONS[f].isMilitant ? ' ⚔' : ''}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="seats-header">
             <h3>
@@ -252,16 +323,55 @@ export const MenuScreen: React.FC = () => {
                     value={seat.seatKind}
                     onChange={(e) =>
                       setSeats(
-                        seats.map((s, i) =>
-                          i === idx ? { ...s, seatKind: e.target.value as SeatKind } : s,
-                        ),
+                        seats.map((s, i) => {
+                          if (i !== idx) return s;
+                          const seatKind = e.target.value as SeatKind;
+                          // The Vagabot only has the Rootbotics characters (RB 7.7).
+                          const vagabondCharacter =
+                            seatKind === 'bot' && !VAGABOT_CHARACTERS.includes(s.vagabondCharacter)
+                              ? s.faction === 'vagabond2'
+                                ? 'vagrant'
+                                : 'thief'
+                              : s.vagabondCharacter;
+                          return { ...s, seatKind, vagabondCharacter };
+                        }),
                       )
                     }
                   >
                     <option value="human">Human</option>
                     <option value="ai">Heuristic AI</option>
-                    <option value="bot">Clockwork Bot</option>
+                    {(isClockworkBotFaction(seat.faction) || seat.seatKind === 'bot') && (
+                      <option value="bot">Clockwork Bot</option>
+                    )}
                   </select>
+
+                  {seat.seatKind === 'bot' && isClockworkBotFaction(seat.faction) && (
+                    <select
+                      title="Bot difficulty (Law of Rootbotics 3.3.1)"
+                      value={seat.botDifficulty ?? 'default'}
+                      onChange={(e) =>
+                        setSeats(
+                          seats.map((s, i) =>
+                            i === idx ? { ...s, botDifficulty: e.target.value as BotDifficulty } : s,
+                          ),
+                        )
+                      }
+                    >
+                      {BOT_DIFFICULTIES.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {seat.seatKind === 'bot' && !isClockworkBotFaction(seat.faction) && (
+                    <span className="muted-text">No Clockwork bot for this faction — choose Human or AI.</span>
+                  )}
+                  {seat.seatKind === 'bot' &&
+                    (seat.faction === 'vagabond' || seat.faction === 'vagabond2') &&
+                    !VAGABOT_CHARACTERS.includes(seat.vagabondCharacter) && (
+                      <span className="muted-text">The Vagabot can be Thief, Tinker, Ranger, Vagrant, Scoundrel or Arbiter.</span>
+                    )}
 
                   {(seat.faction === 'vagabond' || seat.faction === 'vagabond2') && (
                     <select
@@ -294,7 +404,16 @@ export const MenuScreen: React.FC = () => {
             })}
           </div>
 
-          <button className="btn btn-lg btn-primary start-btn" onClick={handleStartLocal}>
+          {seats.some((s) => s.seatKind === 'bot') && (
+            <label className="muted-text" title="Law of Rootbotics: Fully Cooperative Play">
+              <input type="checkbox" checked={coopBots} onChange={(e) => setCoopBots(e.target.checked)} /> Fully
+              cooperative vs. the bots (every human must reach 30 VP before any bot does)
+            </label>
+          )}
+
+          {setupProblem && <div className="error-banner">{setupProblem}</div>}
+
+          <button className="btn btn-lg btn-primary start-btn" disabled={Boolean(setupProblem)} onClick={handleStartLocal}>
             Start Woodland Battle →
           </button>
         </section>

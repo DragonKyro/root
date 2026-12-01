@@ -12,6 +12,10 @@ import {
 import { getHundredsCommand, getHundredsProwess } from '@/game/rules';
 import type { FactionId, GameState } from '@/game/types';
 import { FactionEmblem, ItemIcon, SuitIcon } from './svgArt';
+import { VpFloat } from './art/VpFloat';
+
+/** Electric Eyrie (RB 5): the four Decree columns are suits, stored under the human column keys. */
+const BOT_DECREE_LABELS = { recruit: 'fox', move: 'mouse', battle: 'rabbit', build: 'bird' } as const;
 
 interface FactionBoardsPanelProps {
   game: GameState;
@@ -44,6 +48,7 @@ export const FactionBoardsPanel: React.FC<FactionBoardsPanelProps> = ({
               style={{ borderColor: fm.color }}
             >
               <FactionEmblem faction={f} size={22} />
+              <VpFloat vp={pl.vp} />
               <div className="faction-tab-info">
                 <div className="faction-tab-name">
                   {fm.shortName}
@@ -137,7 +142,7 @@ export const FactionBoardsPanel: React.FC<FactionBoardsPanelProps> = ({
               {(['recruit', 'move', 'battle', 'build'] as const).map((col) => (
                 <div key={col} className="decree-col">
                   <div className="decree-col-title">
-                    {col.toUpperCase()} ({p.decree[col].length})
+                    {(p.seatKind === 'bot' ? BOT_DECREE_LABELS[col] : col).toUpperCase()} ({p.decree[col].length})
                   </div>
                   {p.decree[col].map((cid, idx) => {
                     const cDef = ALL_CARDS[cid];
@@ -208,6 +213,14 @@ export const FactionBoardsPanel: React.FC<FactionBoardsPanelProps> = ({
                 </span>
               ))}
             </div>
+            {p.seatKind === 'bot' && p.bot?.quest && ALL_QUESTS[p.bot.quest] && (
+              <div className="mat-card">
+                <strong>Vagabot Quest: </strong>
+                <span className="tag-chip">
+                  <SuitIcon suit={ALL_QUESTS[p.bot.quest]!.suit} size={14} /> {ALL_QUESTS[p.bot.quest]!.name}
+                </span>
+              </div>
+            )}
             <div className="mat-card">
               <strong>Active Quests: </strong>
               {game.activeQuests.map((qid) => {
@@ -247,8 +260,16 @@ export const FactionBoardsPanel: React.FC<FactionBoardsPanelProps> = ({
               <strong>Committed:</strong> {p.committed.length}
             </div>
             <div className="mat-card">
-              <strong>Service Prices:</strong> Hand Card: {p.serviceCosts.handCard} · Riverboats:{' '}
-              {p.serviceCosts.riverboats} · Mercenaries: {p.serviceCosts.mercenaries}
+              {p.seatKind === 'bot' ? (
+                <>
+                  <strong>Service Price (RB 9.2.3):</strong> 2 below 10 VP · 3 at 10–19 VP · 4 at 20+ VP (by the buyer&apos;s score)
+                </>
+              ) : (
+                <>
+                  <strong>Service Prices:</strong> Hand Card: {p.serviceCosts.handCard} · Riverboats:{' '}
+                  {p.serviceCosts.riverboats} · Mercenaries: {p.serviceCosts.mercenaries}
+                </>
+              )}
             </div>
             <div className="mat-card">
               <strong>Public Hand:</strong>{' '}
